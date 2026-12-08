@@ -15,6 +15,7 @@ export function Login({ onLogged }: { onLogged: () => void }) {
   const [maior, setMaior] = useState(false);
   const [cfg, setCfg] = useState<{ passaporte: boolean; origem: string } | null>(null);
   const [idadeEtapa, setIdadeEtapa] = useState<"idade" | "aguardando" | null>(null);
+  const [semArroba, setSemArroba] = useState(false);
   const [showPin, setShowPin] = useState(() => !!new URLSearchParams(location.search).get("convite"));
 
   useEffect(() => {
@@ -35,6 +36,11 @@ export function Login({ onLogged }: { onLogged: () => void }) {
     setMsg({ ok: false, text: "O login pelo Passaporte está sendo ativado. Enquanto isso, entre com convite e PIN." });
     setShowPin(true);
   };
+
+  /** Painel do Passaporte direto em "Meus produtos"; depois de salvar o @, o painel devolve para cá e o login continua sozinho. */
+  function escolherArroba() {
+    location.href = `${origemPass()}/conta/painel.html?volta=${encodeURIComponent(voltar())}#produtos`;
+  }
 
   function criarPassaporte() {
     location.href = `${origemPass()}/conta/cadastro.html?next=${encodeURIComponent(voltar())}`;
@@ -60,7 +66,11 @@ export function Login({ onLogged }: { onLogged: () => void }) {
       }
       if (r.status === 404) throw new Error("O Passaporte não respondeu. Tente de novo em instantes.");
       const d: any = await r.json();
-      if (!r.ok) throw new Error(d.error === "sem_arroba" ? "Crie o seu @ no Passaporte antes de jogar." : "O Passaporte não liberou o acesso agora.");
+      if (!r.ok && d.error === "sem_arroba") {
+        setSemArroba(true);
+        return;
+      }
+      if (!r.ok) throw new Error("O Passaporte não liberou o acesso agora.");
       const res = await api("/api/auth/passaporte", { body: { ticket: d.ticket } });
       history.replaceState(null, "", "/");
       if (res.ok && volta) location.assign(volta);
@@ -98,6 +108,17 @@ export function Login({ onLogged }: { onLogged: () => void }) {
 
   return (
     <div className="screen center login">
+      {semArroba && (
+        <div className="modal" onClick={() => setSemArroba(false)}>
+          <div className="panel form arroba-pop" role="dialog" aria-label="Escolha o seu @" onClick={(e) => e.stopPropagation()}>
+            <Logo size={56} />
+            <h2>Falta só o seu @</h2>
+            <p className="muted">Na mesa você aparece pelo seu @ do Passaporte Rahor. Escolha o seu agora em <b>Meus produtos</b>: leva menos de um minuto, e você volta direto para jogar.</p>
+            <button className="btn gold big" onClick={escolherArroba} autoFocus>Escolher meu @</button>
+            <button className="link" onClick={() => setSemArroba(false)}>Agora não</button>
+          </div>
+        </div>
+      )}
       <div className="brand">
         <Logo size={96} />
         <h1>Rahor <span>Poker</span></h1>
