@@ -341,6 +341,7 @@ route("GET", "/api/tables/:id/ws", async (req, env, [id]) => {
   headers.set("X-Player-Id", p.id);
   headers.set("X-Nickname", encodeURIComponent(p.nickname));
   headers.set("X-Avatar", encodeURIComponent(p.avatar));
+  if ((p as unknown as { master?: number }).master === 1) headers.set("X-Master", "1");
   return tableStub(env, id).fetch("https://table/ws", { headers });
 });
 
@@ -374,7 +375,7 @@ route("GET", "/api/master/players", async (req, env) => {
        p.cpf_final, p.nome_completo, p.nascimento,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account='wallet'),0) AS wallet,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account LIKE 'table:%'),0) AS at_tables
-     FROM players p ORDER BY p.created_at, p.id`, // ordem fixa: aprovar não muda a posição dos cards
+     FROM players p WHERE p.id != 'bots' ORDER BY p.created_at, p.id`, // ordem fixa: aprovar não muda a posição dos cards
   ).all();
   return json({ players: rows.results });
 });
@@ -518,21 +519,22 @@ route("POST", "/api/master/tables", async (req, env) => {
   // Bots só em mesa de treino: as fichas de brincadeira nunca se misturam com as da carteira.
   const practice = b.practice === true;
   const bots = practice ? int(b.bots ?? 0, "Bots", 0, maxSeats - 1) : 0;
-  const fillBots = practice && b.fillBots === true;
-  const id = await createTable(env, { name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots, fillBots, ownerId: null });
+  // Mesa valendo com bots: só se o Master permitir; as fichas deles vêm da Banca dos bots.
+  const allowBots = !practice && b.allowBots === true;
+  const fillBots = (practice || allowBots) && b.fillBots === true;
+  const id = await createTable(env, { name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots, fillBots, allowBots, ownerId: null });
   return json({ ok: true, id });
 });
 
 async function createTable(env: Env, t: {
   name: string; smallBlind: number; bigBlind: number; maxSeats: number; actionSeconds: number; timeBankSeconds: number;
-  minBuyIn: number; maxBuyIn: number; practice: boolean; bots: number; fillBots: boolean; ownerId: string | null;
+  minBuyIn: number; maxBuyIn: number; practice: boolean; bots: number; fillBots: boolean; allowBots?: boolean; ownerId: string | null;
 }): Promise<string> {
   const id = randomId(9);
-  const { ownerId, ...config } = t;
   await env.DB.prepare(
-    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots,fill_bots,owner_id) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?)",
-  ).bind(id, t.name, t.smallBlind, t.bigBlind, t.maxSeats, t.actionSeconds, t.timeBankSeconds, t.minBuyIn, t.maxBuyIn, Date.now(), t.practice ? 1 : 0, t.bots, t.fillBots ? 1 : 0, ownerId).run();
-  await tableCall(env, id, "init", { id, ...config });
+    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots,fill_bots,owner_id,allow_bots) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?)",
+  ).bind(id, t.name, t.smallBlind, t.bigBlind, t.maxSeats, t.actionSeconds, t.timeBankSeconds, t.minBuyIn, t.maxBuyIn, Date.now(), t.practice ? 1 : 0, t.bots, t.fillBots ? 1 : 0, t.ownerId, t.allowBots ? 1 : 0).run();
+  await tableCall(env, id, "init", { id, ...t, allowBots: !!t.allowBots });
   return id;
 }
 
@@ -569,6 +571,31 @@ route("POST", "/api/master/tables/:id/:op", async (req, env, [id, op]) => {
   const status = op === "pause" ? "paused" : op === "resume" ? "open" : "closed";
   await tableCall(env, id, op, {});
   await env.DB.prepare("UPDATE poker_tables SET status=? WHERE id=?").bind(status, id).run();
+  return json({ ok: true });
+});
+
+// Banca dos bots: saldo e abastecimento (grant/revoke no extrato, como qualquer carteira).
+route("GET", "/api/master/bots-bank", async (req, env) => {
+  await requireMaster(req, env);
+  const r = await env.DB.prepare(
+    "SELECT COALESCE(SUM(CASE WHEN account='wallet' THEN delta END),0) AS wallet, COALESCE(SUM(CASE WHEN account LIKE 'table:%' THEN delta END),0) AS tables FROM ledger WHERE player_id='bots'",
+  ).first<{ wallet: number; tables: number }>();
+  return json({ wallet: r?.wallet ?? 0, atTables: r?.tables ?? 0 });
+});
+
+route("POST", "/api/master/bots-bank", async (req, env) => {
+  const who = await requireMaster(req, env);
+  const b = await body(req);
+  const amount = int(b.amount, "Valor", -100_000_000, 100_000_000);
+  if (amount === 0) throw new HttpError(400, "Valor inválido");
+  const kind = amount > 0 ? "grant" : "revoke";
+  const by = who || "master";
+  const res = await env.DB.prepare(
+    `INSERT INTO ledger (tx_id, player_id, account, delta, kind, ref, reason, created_by, created_at)
+     SELECT ?, 'bots', 'wallet', ?, ?, NULL, ?, ?, ?
+     WHERE ? > 0 OR (SELECT COALESCE(SUM(delta),0) FROM ledger WHERE player_id='bots' AND account='wallet') >= ?`,
+  ).bind(randomId(), amount, kind, amount > 0 ? "Master abasteceu a Banca dos bots" : "Master retirou da Banca dos bots", by, Date.now(), amount, -amount).run();
+  if (!res.meta.changes) throw new HttpError(400, "A banca não tem esse saldo para retirar");
   return json({ ok: true });
 });
 

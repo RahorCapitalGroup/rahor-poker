@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, fmt, fmtDate } from "../lib/api";
 import { PlayingCard } from "../components/Card";
+import { getPrefs } from "../lib/prefs";
 
 export function HistoryList({ go }: { go: (p: string) => void }) {
   const [hands, setHands] = useState<any[] | null>(null);
   useEffect(() => {
+    sessionStorage.removeItem("rp_volta"); // veio do lobby: o replay volta para a lista
     api("/api/hands").then((r) => setHands(r.hands)).catch(() => setHands([]));
   }, []);
   return (
@@ -28,13 +30,13 @@ export function myCardsOf(h: { id: string; my_cards?: string | null }): string[]
   } catch { return null; }
 }
 
-export function HandRow({ h, go, showTable = true }: { h: any; go: (p: string) => void; showTable?: boolean }) {
+export function HandRow({ h, go, showTable = true, last = false }: { h: any; go: (p: string) => void; showTable?: boolean; last?: boolean }) {
   const mine = myCardsOf(h);
   const board: string[] = (() => { try { return JSON.parse(h.board); } catch { return []; } })();
   return (
-    <button className="table-row hand-row" onClick={() => go(`/historico/${h.id}`)}>
+    <button className={`table-row hand-row ${last ? "last-hand" : ""}`} onClick={() => go(`/historico/${h.id}`)}>
       <div className="hand-row-main">
-        <b>{showTable ? `${h.table_name} · ` : ""}Mão #{h.hand_no}</b>
+        <b>{last && <span className="gold-dot" />}{showTable ? `${h.table_name} · ` : ""}Mão #{h.hand_no}{last ? " · última" : ""}</b>
         <small>{fmtDate(h.ended_at)} · Pote {fmt(h.pot)}</small>
         <div className="hand-row-cards">
           <div className="mini-cards">{mine ? mine.map((c) => <PlayingCard key={c} card={c} size="sm" />) : <span className="muted small">—</span>}</div>
@@ -116,8 +118,14 @@ export function HandReplay({ id, go }: { id: string; go: (p: string) => void }) 
   };
   const isLast = i >= steps.length - 1;
   return (
-    <div className="screen replay">
-      <header className="topbar"><button className="btn sm" onClick={() => go("/historico")}>‹ Mãos</button><b>{s.tableName} · #{hand.hand_no}</b><small>{fmt(s.smallBlind)}/{fmt(s.bigBlind)}</small></header>
+    <div className={`screen replay felt-${getPrefs().feltTheme}`}>
+      <header className="topbar">{(() => {
+        // Aberto de dentro da mesa: volta direto para ela.
+        const volta = sessionStorage.getItem("rp_volta");
+        return volta
+          ? <button className="btn sm gold" onClick={() => { sessionStorage.removeItem("rp_volta"); go(volta); }}>‹ Voltar à mesa</button>
+          : <button className="btn sm" onClick={() => go("/historico")}>‹ Mãos</button>;
+      })()}<b>{s.tableName} · #{hand.hand_no}</b><small>{fmt(s.smallBlind)}/{fmt(s.bigBlind)}</small></header>
       <div className="replay-board">
         {[0, 1, 2, 3, 4].map((k) => <div className="slot" key={k}>{st.board[k] && <PlayingCard card={st.board[k]} />}</div>)}
       </div>

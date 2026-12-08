@@ -49,6 +49,10 @@ export interface TableView {
   /** Mesa de treino (fichas de brincadeira, pode ter bots). */
   practice: boolean;
   fillBots: boolean;
+  /** Mesa valendo com bots permitidos pelo Master (fichas da Banca dos bots). */
+  allowBots: boolean;
+  /** Quem está vendo pode pôr/tirar bots. */
+  canManageBots: boolean;
   actionSeconds: number;
   seats: (SeatView | null)[];
   handNo: number;

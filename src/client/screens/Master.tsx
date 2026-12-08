@@ -189,11 +189,33 @@ function Recharges() {
 
 function Tables() {
   const [rows, load] = useLoad<any>("/api/master/tables", "tables");
-  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3, fillBots: false });
+  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3, fillBots: false, allowBots: false });
+  const [bank, setBank] = useState<{ wallet: number; atTables: number } | null>(null);
+  const loadBank = () => api("/api/master/bots-bank").then(setBank).catch(() => {});
+  useEffect(() => { loadBank(); }, []);
   const [err, setErr] = useState<string | null>(null);
   const num = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: parseInt(e.target.value || "0", 10) });
   return (
     <div className="list">
+      <div className="panel form">
+        <h3>🤖 Banca dos bots</h3>
+        <p className="muted small">Os bots das salas valendo jogam com fichas desta banca. O que eles ganham volta para ela e o que perdem sai dela. Tudo aparece no extrato e na auditoria.</p>
+        <p>Na banca: <b>{fmt(bank?.wallet ?? 0)}</b> · Com bots nas mesas: <b>{fmt(bank?.atTables ?? 0)}</b></p>
+        <div className="row">
+          <button type="button" className="btn sm gold" onClick={async () => {
+            const v = prompt("Quantas fichas colocar na Banca dos bots?", "10000");
+            const n = v ? parseInt(v, 10) : NaN;
+            if (!Number.isFinite(n) || n <= 0) return;
+            try { await api("/api/master/bots-bank", { body: { amount: n } }); loadBank(); } catch (x: any) { alert(x.message); }
+          }}>+ Abastecer</button>
+          <button type="button" className="btn sm" onClick={async () => {
+            const v = prompt(`Quantas fichas retirar da banca? (tem ${bank?.wallet ?? 0})`, String(bank?.wallet ?? 0));
+            const n = v ? parseInt(v, 10) : NaN;
+            if (!Number.isFinite(n) || n <= 0) return;
+            try { await api("/api/master/bots-bank", { body: { amount: -n } }); loadBank(); } catch (x: any) { alert(x.message); }
+          }}>− Retirar</button>
+        </div>
+      </div>
       <form className="panel form" onSubmit={async (e) => {
         e.preventDefault();
         try { await api("/api/master/tables", { body: f }); setErr(null); load(); } catch (x: any) { setErr(x.message); }
@@ -214,6 +236,12 @@ function Tables() {
           <label>Banco de tempo (s)<input type="number" value={f.timeBankSeconds} onChange={num("timeBankSeconds")} /></label>
         </div>
         <label className="check"><input type="checkbox" checked={f.practice} onChange={(e) => setF({ ...f, practice: e.target.checked, name: e.target.checked && f.name === "Mesa Principal" ? "Treino com Bots" : f.name })} /> Mesa de treino com bots (fichas de brincadeira, não mexe na carteira)</label>
+        {!f.practice && (
+          <label className="check"><input type="checkbox" checked={f.allowBots} onChange={(e) => setF({ ...f, allowBots: e.target.checked })} /> Permitir bots nesta sala valendo (fichas da Banca dos bots; você ou o dono põe e tira na mesa)</label>
+        )}
+        {!f.practice && f.allowBots && (
+          <label className="check"><input type="checkbox" checked={f.fillBots} onChange={(e) => setF({ ...f, fillBots: e.target.checked })} /> Completar a sala com bots desde já (deixa sempre um lugar livre)</label>
+        )}
         {f.practice && (
           <label className="check"><input type="checkbox" checked={f.fillBots} onChange={(e) => setF({ ...f, fillBots: e.target.checked })} /> Completar a mesa com bots (deixa sempre um lugar livre)</label>
         )}
@@ -225,7 +253,7 @@ function Tables() {
       </form>
       {rows.map((t) => (
         <div key={t.id} className="ledger-row">
-          <div><b>{t.name}{t.practice ? " · 🤖 treino" : ""}</b><small>{fmt(t.small_blind)}/{fmt(t.big_blind)} · {t.seated ?? 0}/{t.max_seats} sentados · mão #{t.handNo ?? 0} · {{ open: "aberta", paused: "pausada", closed: "encerrada" }[t.status as string]}</small>
+          <div><b>{t.name}{t.practice ? " · 🤖 treino" : t.allow_bots ? " · 🤖 bots permitidos" : ""}</b><small>{fmt(t.small_blind)}/{fmt(t.big_blind)} · {t.seated ?? 0}/{t.max_seats} sentados · mão #{t.handNo ?? 0} · {{ open: "aberta", paused: "pausada", closed: "encerrada" }[t.status as string]}</small>
             {t.players?.length ? <small>{t.players.join(", ")}</small> : null}</div>
           {t.status !== "closed" && (
             <div className="row">
