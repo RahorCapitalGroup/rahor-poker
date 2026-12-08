@@ -22,5 +22,8 @@
       "migrations_dir": "migrations"
     }
   ],
+  "account_id": "d0d15a78b2a71907ff2c7d311a05edbd",
+  "routes": [{ "pattern": "poker.rahorgroup.com", "custom_domain": true }],
+  "vars": { "ACCESS_TEAM_DOMAIN": "billowing-credit-5529.cloudflareaccess.com" },
   "observability": { "enabled": true }
 }

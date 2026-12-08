@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { handleApi } from "./api";
+import { withConfig } from "./config";
 
 export { PokerTable } from "./table";
 
@@ -21,7 +22,8 @@ function withHeaders(res: Response): Response {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, rawEnv: Env): Promise<Response> {
+    const env = await withConfig(rawEnv);
     if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) {
       return new Response("SESSION_SECRET não configurado", { status: 500 });
     }
