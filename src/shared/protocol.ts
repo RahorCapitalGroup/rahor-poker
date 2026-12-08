@@ -33,6 +33,8 @@ export interface ResultView {
   bestCards?: string[];
   /** Explicação curta: "venceu no kicker Rei", "empate: pote dividido". */
   why?: string;
+  /** Cartas da mão, só de quem mostrou no showdown. */
+  cards?: string[];
 }
 
 export interface TableView {

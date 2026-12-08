@@ -292,3 +292,30 @@ small { display: block; color: var(--muted); font-size: 12px; }
 .rec-live { flex: 1; color: #e5533d; font-weight: 700; font-size: 13px; align-self: center; animation: rec-blink 1s infinite; }
 @keyframes rec-blink { 50% { opacity: .5; } }
 .chat-peek { cursor: pointer; }
+/* Pré-escolha de jogada */
+.action-bar.pre .btn.act { opacity: .82; position: relative; }
+.action-bar.pre .btn.act.picked { opacity: 1; outline: 2px solid var(--gold); box-shadow: 0 0 12px rgba(212,175,55,.55); }
+.btn.act .pre-check { position: absolute; top: -10px; left: 50%; transform: translateX(-50%); background: var(--gold); color: #1a1508; width: 20px; height: 20px; border-radius: 50%; font-size: 13px; line-height: 20px; font-weight: 900; box-shadow: 0 2px 6px rgba(0,0,0,.5); }
+.pre-hint { display: block; text-align: center; margin-bottom: 4px; font-size: 11px; }
+.second-chance { background: rgba(229,83,61,.15); border: 1px solid #e5533d; border-radius: 10px; padding: 6px 8px; font-size: 13px; margin-bottom: 6px; }
+.action-bar .btn.act.picked { outline: 2px solid var(--gold); }
+/* Jogadas visuais */
+.playlog { display: flex; flex-direction: column; gap: 4px; }
+.pl-hand { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding: 4px 6px; border-radius: 8px; background: rgba(212,175,55,.12); font-weight: 700; color: var(--gold); }
+.pl-mine { display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 11px; color: var(--champ, #e8dcc0); }
+.pl-street { display: flex; align-items: center; gap: 8px; padding: 2px 6px; }
+.pl-street b { min-width: 44px; font-size: 12px; }
+.playlog .card.sm { width: 24px; height: 34px; font-size: 11px; animation: none; }
+.pl-act { display: flex; align-items: center; gap: 6px; padding: 1px 6px 1px 14px; }
+.pl-act.me .pl-who { color: var(--gold); }
+.pl-who { font-weight: 700; }
+.pl-tag { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: rgba(255,255,255,.08); }
+.pl-act.t-fold .pl-tag { background: rgba(229,83,61,.18); color: #f08a7a; }
+.pl-act.t-raise .pl-tag, .pl-act.t-bet .pl-tag, .pl-act.t-allin .pl-tag { background: rgba(212,175,55,.2); color: var(--gold); }
+.pl-amt { font-weight: 700; }
+.pl-res { display: flex; flex-direction: column; gap: 3px; padding: 4px 6px; border-left: 2px solid var(--gold); margin-left: 4px; }
+.pl-row { display: grid; grid-template-columns: minmax(60px, auto) auto 1fr auto; align-items: center; gap: 6px; font-size: 12px; }
+.pl-row.win .pl-who { color: var(--gold); }
+.pl-hn { color: var(--champ, #e8dcc0); font-size: 11px; }
+.pl-info { color: var(--muted, #8a8473); font-size: 11px; padding-left: 6px; }
+.drawer:has(.playlog) { max-height: 45dvh; }

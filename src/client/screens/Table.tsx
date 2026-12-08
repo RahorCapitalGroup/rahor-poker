@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SeatView, TableEvent, TableView } from "../../shared/protocol";
+import type { ResultView, SeatView, TableEvent, TableView } from "../../shared/protocol";
 import { EMOJIS } from "../../shared/protocol";
 import { PlayingCard } from "../components/Card";
 import { HandRankings } from "../components/HandRankings";
@@ -31,7 +31,8 @@ function seatPos(seat: number, max: number, mySeat: number | null, portrait: boo
 
 export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me; go: (p: string) => void; refreshMe: () => void }) {
   const prefs = usePrefs();
-  const [log, setLog] = useState<string[]>([]);
+  const [log, setLog] = useState<LogItem[]>([]);
+  const push = (it: LogItem) => setLog((l) => [...l.slice(-120), it]);
   const [flash, setFlash] = useState<Record<number, string>>({});
   const [winners, setWinners] = useState<Set<number>>(new Set());
   const [dealKey, setDealKey] = useState(0);
@@ -46,7 +47,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         setFlash({});
         setDealKey((k) => k + 1);
         sfx.deal();
-        setLog((l) => [...l.slice(-40), `— Mão #${e.handNo} —`]);
+        push({ k: "hand", handNo: e.handNo });
         break;
       case "action": {
         const label = ACTION_PT[e.type] ?? e.type;
@@ -59,13 +60,13 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
           const p = actionPhrase(e.nickname, e.type, e.to);
           if (p) say(p);
         }
-        setLog((l) => [...l.slice(-40), `${e.nickname}: ${label}${e.added ? ` ${fmt(e.to)}` : ""}${e.auto ? " (auto)" : ""}`]);
+        push({ k: "act", seat: e.seat, nickname: e.nickname, type: e.type, to: e.to, added: e.added, auto: e.auto });
         break;
       }
       case "street":
         sfx.deal();
         say(STREET_PT[e.street] ?? e.street);
-        setLog((l) => [...l.slice(-40), `${STREET_PT[e.street]}: ${e.board.join(" ")}`]);
+        push({ k: "street", street: e.street, board: e.board, pot: v?.totalPot ?? 0 });
         break;
       case "results": {
         const w = e.results.filter((r) => r.won > 0);
@@ -73,16 +74,13 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         if (w.some((r) => r.seat === v?.you.seat)) sfx.win();
         for (const r of w) {
           say(`${r.nickname} leva ${r.won}${r.handName ? ` com ${r.handName}` : ""}`);
-          setLog((l) => [...l.slice(-40), `🏆 ${r.nickname} leva ${fmt(r.won)}${r.handName ? ` (${r.handName}${r.why ? `, ${r.why}` : ""})` : ""}`]);
         }
-        for (const r of e.results.filter((x) => x.won === 0 && x.handName)) {
-          setLog((l) => [...l.slice(-40), `   ${r.nickname} mostrou ${r.handName}`]);
-        }
+        push({ k: "res", results: e.results, showdown: e.showdown, board: v?.board ?? [] });
         setTimeout(refreshMe, 1500);
         break;
       }
       case "info":
-        setLog((l) => [...l.slice(-40), e.text]);
+        push({ k: "info", text: e.text });
         setTimeout(refreshMe, 800); // sentou, saiu ou recarregou: a carteira mudou
         break;
     }
@@ -279,9 +277,56 @@ function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit
   );
 }
 
+type Pre = { type: "fold" | "call" | "raise"; handNo: number; street: string | null; facing: number; to: number };
+
 function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void; me: SeatView | null }) {
   const legal = view.you.legal;
   const [amount, setAmount] = useState(0);
+  // Pré-escolha: marcada enquanto os outros jogam, validada quando chegar a vez.
+  const [pre, setPre] = useState<Pre | null>(null);
+  const [changed, setChanged] = useState<{ type: Pre["type"]; was: number } | null>(null);
+  const doneRef = useRef<string>("");
+  const maxBet = Math.max(0, ...view.seats.map((x) => (x?.inHand ? x.bet : 0)));
+  const facing = me ? Math.max(0, maxBet - me.bet) : 0;
+  const canPre = !!me && me.inHand && !me.folded && !me.allIn && view.toAct !== null && view.toAct !== view.you.seat && !legal;
+  // Nova mão ou nova rua: a pré-escolha vale só para a rua em que foi marcada.
+  useEffect(() => {
+    if (pre && (pre.handNo !== view.handNo || pre.street !== view.street)) setPre(null);
+    setChanged(null);
+  }, [view.handNo, view.street]);
+  // Chegou a vez: executa a pré-escolha se nada mudou; se a aposta subiu, pede confirmação.
+  useEffect(() => {
+    if (!legal || !pre || !me) return;
+    const key = `${view.handNo}-${view.street}-${legal.currentBet}`;
+    if (doneRef.current === key) return;
+    doneRef.current = key;
+    const p = pre;
+    setPre(null);
+    if (p.handNo !== view.handNo || p.street !== view.street) return;
+    if (p.type === "fold") {
+      if (legal.canCheck) send({ t: "action", type: "check" });
+      else send({ t: "action", type: "fold" });
+      return;
+    }
+    if (legal.callAmount > p.facing) {
+      setChanged({ type: p.type, was: p.facing });
+      sfx.check();
+      return;
+    }
+    if (p.type === "call") {
+      if (legal.canCheck) send({ t: "action", type: "check" });
+      else send({ t: "action", type: legal.callAmount >= me.stack ? "allin" : "call" });
+      return;
+    }
+    if (legal.canBet || legal.canRaise) {
+      const to = Math.max(legal.minTo, Math.min(legal.maxTo, p.to));
+      if (to >= legal.maxTo) send({ t: "action", type: "allin" });
+      else send({ t: "action", type: legal.canBet ? "bet" : "raise", amount: to });
+    } else send({ t: "action", type: legal.canCheck ? "check" : "call" });
+  }, [legal?.seat, legal?.currentBet, view.handNo, view.street]);
+  useEffect(() => {
+    if (!legal) setChanged(null);
+  }, [!!legal]);
   useEffect(() => {
     if (legal) setAmount(legal.minTo);
   }, [legal?.minTo, legal?.seat, view.handNo, view.street]);
@@ -297,6 +342,28 @@ function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void
   }, [legal, view.totalPot]);
 
   if (!me) return <div className="action-bar idle"><span className="muted">Toque em “Sentar” num lugar livre para jogar.</span></div>;
+  if (!legal && canPre) {
+    const choose = (type: Pre["type"]) => {
+      unlockAudio();
+      if (pre?.type === type) return setPre(null);
+      const minRaiseTo = Math.max(maxBet + view.bigBlind, maxBet * 2);
+      setPre({ type, handNo: view.handNo, street: view.street, facing, to: Math.min(me!.stack + me!.bet, minRaiseTo) });
+    };
+    const mark = (t: Pre["type"]) => (pre?.type === t ? <span className="pre-check">✓</span> : null);
+    const raiseTo = Math.min(me!.stack + me!.bet, Math.max(maxBet + view.bigBlind, maxBet * 2));
+    return (
+      <div className="action-bar pre">
+        <small className="muted pre-hint">{pre ? "Escolha marcada ✓: vale quando chegar a sua vez (toque de novo para desmarcar)." : "Enquanto os outros jogam, já pode marcar sua jogada:"}</small>
+        <div className="btn-row">
+          <button className={`btn act fold ${pre?.type === "fold" ? "picked" : ""}`} onClick={() => choose("fold")}>{mark("fold")}{facing ? "Desistir" : "Passar/Desistir"}</button>
+          <button className={`btn act ${pre?.type === "call" ? "picked" : ""}`} onClick={() => choose("call")}>{mark("call")}{facing ? (facing >= me!.stack ? `All-in ${fmt(me!.stack)}` : `Pagar ${fmt(facing)}`) : "Passar"}</button>
+          {me!.stack > facing && (
+            <button className={`btn act gold ${pre?.type === "raise" ? "picked" : ""}`} onClick={() => choose("raise")}>{mark("raise")}{raiseTo >= me!.stack + me!.bet ? "All-in" : `${maxBet ? "Aumentar p/" : "Apostar"} ${fmt(raiseTo)}`}</button>
+          )}
+        </div>
+      </div>
+    );
+  }
   if (!legal) {
     return (
       <div className="action-bar idle">
@@ -311,7 +378,13 @@ function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void
     else send({ t: "action", type, amount: amt });
   };
   return (
-    <div className="action-bar">
+    <div className={`action-bar ${changed ? "changed" : ""}`}>
+      {changed && (
+        <div className="second-chance">
+          ⚠️ A aposta subiu: antes eram {fmt(changed.was)}, agora são <b>{fmt(legal.callAmount)}</b> para pagar.
+          {changed.type === "call" ? " Ainda quer pagar e continuar?" : " Ainda quer aumentar?"} Confirme abaixo.
+        </div>
+      )}
       {canInc && (
         <div className="raise-row">
           {presets.map((p) => <button key={p.label} className="btn sm" onClick={() => setAmount(p.to)}>{p.label}</button>)}
@@ -327,7 +400,7 @@ function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void
         }}>Desistir</button>
         {legal.canCheck
           ? <button className="btn act" onClick={() => act("check")}>Passar</button>
-          : <button className="btn act" onClick={() => act(legal.callAmount >= me.stack ? "allin" : "call")}>{legal.callAmount >= me.stack ? `All-in ${fmt(me.stack)}` : `Pagar ${fmt(legal.callAmount)}`}</button>}
+          : <button className={`btn act ${changed?.type === "call" ? "picked" : ""}`} onClick={() => act(legal.callAmount >= me.stack ? "allin" : "call")}>{legal.callAmount >= me.stack ? `All-in ${fmt(me.stack)}` : `Pagar ${fmt(legal.callAmount)}`}</button>}
         {canInc && (
           <button className="btn act gold" onClick={() => act(legal.canBet ? "bet" : "raise", Math.max(legal.minTo, Math.min(legal.maxTo, amount)))}>
             {amount >= legal.maxTo ? `All-in ${fmt(legal.maxTo)}` : `${legal.canBet ? "Apostar" : "Aumentar p/"} ${fmt(amount)}`}
@@ -338,8 +411,81 @@ function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void
   );
 }
 
+type LogItem =
+  | { k: "hand"; handNo: number }
+  | { k: "street"; street: string; board: string[]; pot: number }
+  | { k: "act"; seat: number; nickname: string; type: string; to: number; added: number; auto?: boolean }
+  | { k: "res"; results: ResultView[]; showdown: boolean; board: string[] }
+  | { k: "info"; text: string };
+
+const Mini = ({ cards, hl }: { cards: string[]; hl?: Set<string> }) => (
+  <span className="mini-cards">{cards.map((c) => <PlayingCard key={c} card={c} size="sm" highlight={hl?.has(c)} />)}</span>
+);
+
+/** Jogadas: linha do tempo com cartas da mesa, ações e as cartas mostradas no showdown. */
+function PlayLog({ log, view }: { log: LogItem[]; view: TableView }) {
+  const myCards = (handNo: number): string[] | null => {
+    try { return JSON.parse(localStorage.getItem(`rp_cards_${view.tableId}-${handNo}`) ?? "null"); } catch { return null; }
+  };
+  return (
+    <div className="playlog">
+      {log.map((it, i) => {
+        switch (it.k) {
+          case "hand": {
+            const mine = myCards(it.handNo);
+            return (
+              <div key={i} className="pl-hand">
+                <span>Mão #{it.handNo}</span>
+                {mine && <span className="pl-mine">suas cartas <Mini cards={mine} /></span>}
+              </div>
+            );
+          }
+          case "street":
+            return (
+              <div key={i} className="pl-street">
+                <b>{STREET_PT[it.street] ?? it.street}</b>
+                <Mini cards={it.board} />
+              </div>
+            );
+          case "act": {
+            const label = ACTION_PT[it.type] ?? it.type;
+            const me = it.seat === view.you.seat;
+            return (
+              <div key={i} className={`pl-act t-${it.type} ${me ? "me" : ""}`}>
+                <span className="pl-who">{me ? "Você" : it.nickname}</span>
+                <span className="pl-tag">{label}</span>
+                {it.added > 0 && <span className="pl-amt">{fmt(it.to)}</span>}
+                {it.auto && <small className="muted">auto</small>}
+              </div>
+            );
+          }
+          case "res": {
+            const hl = new Set(it.results.filter((r) => r.won > 0).flatMap((r) => r.bestCards ?? []));
+            const rows = it.results.filter((r) => r.won > 0 || r.cards || r.net !== 0);
+            return (
+              <div key={i} className="pl-res">
+                {it.board.length > 0 && <div className="pl-street"><b>Mesa</b><Mini cards={it.board} hl={hl} /></div>}
+                {rows.map((r) => (
+                  <div key={r.seat} className={`pl-row ${r.won > 0 ? "win" : ""}`}>
+                    <span className="pl-who">{r.won > 0 ? "🏆 " : ""}{r.seat === view.you.seat ? "Você" : r.nickname}</span>
+                    {r.cards ? <Mini cards={r.cards} hl={hl} /> : <small className="muted">{it.showdown ? "não mostrou" : "—"}</small>}
+                    <span className="pl-hn">{r.handName ?? ""}{r.why ? ` · ${r.why}` : ""}</span>
+                    <b className={r.net >= 0 ? "pos-net" : "neg-net"}>{r.net > 0 ? "+" : r.net < 0 ? "−" : ""}{fmt(Math.abs(r.net))}</b>
+                  </div>
+                ))}
+              </div>
+            );
+          }
+          default:
+            return <div key={i} className="pl-info">{it.text}</div>;
+        }
+      })}
+    </div>
+  );
+}
+
 function BottomPanel({ view, send, chat, log, meWallet, go }: {
-  view: TableView; send: (m: any) => void; chat: (ChatLine & { old?: boolean })[]; log: string[]; meWallet: number; go: (p: string) => void;
+  view: TableView; send: (m: any) => void; chat: (ChatLine & { old?: boolean })[]; log: LogItem[]; meWallet: number; go: (p: string) => void;
 }) {
   const [tab, setTab] = useState<"chat" | "log" | "mesa" | null>(null);
   const [text, setText] = useState("");
@@ -424,7 +570,7 @@ function BottomPanel({ view, send, chat, log, meWallet, go }: {
       {tab === "log" && (
         <div className="drawer">
           <div className="lines">
-            {log.map((l, i) => <div key={i}>{l}</div>)}
+            {log.length ? <PlayLog log={log} view={view} /> : <small className="muted">As jogadas desta sessão aparecem aqui.</small>}
             {!view.practice && (
               <div className="prev-hands">
                 <b className="small">Mãos anteriores desta mesa</b>

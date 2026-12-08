@@ -579,6 +579,7 @@ export class PokerTable extends DurableObject<Env> {
       return {
         seat: p.seat, nickname: this.s.seats[p.seat]?.nickname ?? "?", won: r.won, net: p.stack - p.startStack,
         handName: shown ? r.hand?.detail : undefined, bestCards: shown ? r.hand?.cards : undefined, why,
+        cards: shown ? p.hole.slice() : undefined,
       };
     });
     // Devolve stacks aos lugares.
