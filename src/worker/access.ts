@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { fromB64url, timingSafeEqual, verifyToken } from "./crypto";
+import { passaporteAtivo } from "./passaporte";
 
 interface Jwk { kid: string; kty: string; n: string; e: string; alg?: string }
 let certCache: { team: string; at: number; keys: Jwk[] } | null = null;
@@ -54,6 +55,16 @@ function cookie(req: Request, name: string): string | null {
  * 3. DEV_MODE=1 (somente local).
  */
 export async function authorizeMaster(req: Request, env: Env): Promise<MasterAuth> {
+  // 0. Passaporte Rahor: jogador logado cujo Passaporte tem nível "master". Sem senha.
+  const sess = cookie(req, "rp_session");
+  if (sess && env.SESSION_SECRET) {
+    const s = await verifyToken<{ pid: string; v: number }>(sess, env.SESSION_SECRET);
+    if (s) {
+      const p = await env.DB.prepare("SELECT nickname, arroba, status, master, session_version FROM players WHERE id=?").bind(s.pid)
+        .first<{ nickname: string; arroba: string | null; status: string; master: number; session_version: number }>();
+      if (p && p.master === 1 && p.status === "active" && p.session_version === s.v) return { ok: true, who: `@${p.arroba ?? p.nickname}` };
+    }
+  }
   if (env.ACCESS_AUD && env.ACCESS_TEAM_DOMAIN) {
     const jwt = req.headers.get("Cf-Access-Jwt-Assertion") ?? cookie(req, "CF_Authorization");
     if (!jwt) return { ok: false, status: 401, error: "Acesso do Master exige Cloudflare Access" };
@@ -69,6 +80,7 @@ export async function authorizeMaster(req: Request, env: Env): Promise<MasterAut
     return { ok: false, status: 401, error: "Entre com a senha do Master" };
   }
   if (env.DEV_MODE === "1") return { ok: true, who: "dev-master" };
+  if (passaporteAtivo(env)) return { ok: false, status: 401, error: "Entre com o Passaporte Rahor de nível Master" };
   return { ok: false, status: 503, error: "Painel Master não configurado" };
 }
 

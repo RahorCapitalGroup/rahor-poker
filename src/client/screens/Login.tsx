@@ -25,7 +25,11 @@ export function Login({ onLogged }: { onLogged: () => void }) {
     }).catch(() => setCfg({ passaporte: false, origem: "" }));
   }, []);
 
-  const voltar = () => location.origin + "/?passaporte=1";
+  const volta = (() => {
+    const v = new URLSearchParams(location.search).get("volta") ?? "";
+    return /^\/[a-z0-9/_-]*$/i.test(v) ? v : "";
+  })();
+  const voltar = () => location.origin + "/?passaporte=1" + (volta ? "&volta=" + encodeURIComponent(volta) : "");
   const origemPass = () => cfg?.origem || "https://rahorgroup.com";
   const naoAtivo = () => {
     setMsg({ ok: false, text: "O login pelo Passaporte está sendo ativado. Enquanto isso, entre com convite e PIN." });
@@ -58,7 +62,8 @@ export function Login({ onLogged }: { onLogged: () => void }) {
       if (!r.ok) throw new Error(d.error === "sem_arroba" ? "Crie o seu @ no Passaporte antes de jogar." : "O Passaporte não liberou o acesso agora.");
       const res = await api("/api/auth/passaporte", { body: { ticket: d.ticket } });
       history.replaceState(null, "", "/");
-      if (res.ok) onLogged();
+      if (res.ok && volta) location.assign(volta);
+      else if (res.ok) onLogged();
       else setIdadeEtapa(res.etapa === "aguardando" || res.idade === "pendente" ? "aguardando" : "idade");
     } catch (err: any) {
       setMsg({ ok: false, text: err.message ?? "Não foi possível falar com o Passaporte." });
