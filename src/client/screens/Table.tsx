@@ -122,7 +122,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
       <header className="table-top">
         <button className="btn sm" onClick={() => go("/")}>‹ Lobby</button>
         <div className="table-title">
-          <b>{view.name}</b>
+          <b>{view.name}{view.practice ? <span className="tag-treino">🤖 Treino</span> : null}</b>
           <small>Blinds {fmt(view.smallBlind)}/{fmt(view.bigBlind)} · Mão #{view.handNo}{view.status === "paused" ? " · PAUSADA" : ""}</small>
         </div>
         <div className="top-icons">
@@ -176,6 +176,10 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
   );
 
   function openSit(seat: number) {
+    if (view!.practice) {
+      send({ t: "sit", seat, buyIn: view!.maxBuyIn });
+      return;
+    }
     const c = Math.min(view!.maxBuyIn, Math.max(view!.minBuyIn, Math.min(me.balance, view!.bigBlind * 100)));
     const v = prompt(`Buy-in (entre ${view!.minBuyIn} e ${view!.maxBuyIn}). Carteira: ${me.balance}`, String(c));
     if (!v) return;
@@ -325,7 +329,18 @@ function BottomPanel({ view, send, chat, log, meWallet }: { view: TableView; sen
       )}
       {tab === "mesa" && (
         <div className="drawer seat-opts">
-          {mine ? (
+          {mine && view.practice ? (
+            <>
+              <p className="muted small">Mesa de treino: {fmt(mine.stack)} fichas de brincadeira. Nada aqui mexe na sua carteira.</p>
+              <div className="row wrap">
+                <button className="btn sm" onClick={() => send({ t: "bot", op: "add" })}>+ Bot</button>
+                <button className="btn sm" onClick={() => send({ t: "bot", op: "remove" })}>− Bot</button>
+                <button className="btn sm" disabled={mine.stack + view.you.pendingTopup >= view.maxBuyIn} onClick={() => send({ t: "topup", amount: view.maxBuyIn - mine.stack - view.you.pendingTopup })}>Recarregar fichas</button>
+                <button className="btn sm" onClick={() => send({ t: "sitout", value: !mine.sittingOut })}>{mine.sittingOut ? "Voltar a jogar" : "Ficar ausente"}</button>
+                <button className="btn sm danger" onClick={() => send({ t: "leave" })}>Sair da mesa</button>
+              </div>
+            </>
+          ) : mine ? (
             <>
               <p className="muted small">Na mesa: {fmt(mine.stack)} · Carteira: {fmt(meWallet)}{view.you.pendingTopup ? ` · Recarga na próxima mão: ${fmt(view.you.pendingTopup)}` : ""}</p>
               <div className="row wrap">

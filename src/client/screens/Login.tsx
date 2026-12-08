@@ -50,14 +50,15 @@ export function Login({ onLogged }: { onLogged: () => void }) {
       r = await fetch(`${c.origem}/api/passaporte/poker-ticket`, { credentials: "include" });
     } catch {
       setBusy(false);
-      return naoAtivo();
+      setMsg({ ok: false, text: "Não consegui falar com o Passaporte agora. Confira a internet e toque de novo." });
+      return;
     }
     try {
       if (r.status === 401) {
         location.href = `${c.origem}/conta/entrar.html?next=${encodeURIComponent(voltar())}`;
         return;
       }
-      if (r.status === 404) return naoAtivo();
+      if (r.status === 404) throw new Error("O Passaporte não respondeu. Tente de novo em instantes.");
       const d: any = await r.json();
       if (!r.ok) throw new Error(d.error === "sem_arroba" ? "Crie o seu @ no Passaporte antes de jogar." : "O Passaporte não liberou o acesso agora.");
       const res = await api("/api/auth/passaporte", { body: { ticket: d.ticket } });
