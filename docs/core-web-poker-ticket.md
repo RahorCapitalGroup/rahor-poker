@@ -44,7 +44,16 @@ if (path === "/api/passaporte/poker-ticket") {
 node scripts/gerar-chave-passaporte.mjs
 ```
 
-O script imprime os dois comandos. A **privada** vai para o `core-web` (`POKER_BILHETE_CHAVE_PRIVADA`). A **pública** vai para o `rahor-poker` (`PASSAPORTE_CHAVE_PUBLICA`).
+O script imprime os dois comandos. A **privada** vai para o `core-web` (`POKER_BILHETE_CHAVE_PRIVADA`). A **pública** vai para o `rahor-poker`. Use uma destas formas:
+
+- como segredo `PASSAPORTE_CHAVE_PUBLICA` no Worker;
+- direto no D1, sem novo deploy:
+
+```sql
+INSERT OR REPLACE INTO app_config (key, value) VALUES ('PASSAPORTE_CHAVE_PUBLICA', '<JWK público>');
+```
+
+Quando a chave estiver configurada, o botão "Entrar com o Passaporte Rahor" passa a funcionar em até 5 minutos. O botão "Criar meu Passaporte grátis" já funciona: leva para `rahorgroup.com/conta/cadastro.html?next=https://poker.rahorgroup.com/?passaporte=1`.
 
 ## Contrato do bilhete (o poker confere tudo)
 
