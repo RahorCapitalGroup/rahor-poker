@@ -1,0 +1,94 @@
+// Mensagens trocadas entre o navegador e a mesa (Durable Object) via WebSocket.
+import type { ActionType, LegalActions, Street } from "../engine/game";
+
+export type { ActionType, LegalActions, Street };
+
+export interface SeatView {
+  seat: number;
+  playerId: string;
+  nickname: string;
+  avatar: string;
+  stack: number;
+  /** Apostado na rodada atual. */
+  bet: number;
+  inHand: boolean;
+  folded: boolean;
+  allIn: boolean;
+  connected: boolean;
+  sittingOut: boolean;
+  leaving: boolean;
+  /** Tem cartas fechadas (para desenhar o verso). */
+  hasCards: boolean;
+  /** Cartas visíveis para quem recebe: só as próprias, ou todas no showdown. */
+  cards: string[] | null;
+  timeBank: number;
+}
+
+export interface ResultView {
+  seat: number;
+  nickname: string;
+  won: number;
+  net: number;
+  handName?: string;
+  bestCards?: string[];
+}
+
+export interface TableView {
+  tableId: string;
+  name: string;
+  status: "open" | "paused" | "closed";
+  smallBlind: number;
+  bigBlind: number;
+  maxSeats: number;
+  minBuyIn: number;
+  maxBuyIn: number;
+  actionSeconds: number;
+  seats: (SeatView | null)[];
+  handNo: number;
+  street: Street | null;
+  board: string[];
+  pots: number[];
+  totalPot: number;
+  button: number | null;
+  sbSeat: number | null;
+  bbSeat: number | null;
+  toAct: number | null;
+  /** Fim do tempo normal e fim do banco de tempo (ms epoch). */
+  turnEndsAt: number | null;
+  bankEndsAt: number | null;
+  /** Resultados da última mão (até a próxima começar). */
+  lastResults: ResultView[] | null;
+  you: {
+    playerId: string;
+    seat: number | null;
+    legal: LegalActions | null;
+    pendingTopup: number;
+  };
+  serverTime: number;
+}
+
+export type TableEvent =
+  | { k: "hand_start"; handNo: number; button: number }
+  | { k: "action"; seat: number; nickname: string; type: string; to: number; added: number; auto?: boolean }
+  | { k: "street"; street: Street; board: string[] }
+  | { k: "results"; results: ResultView[]; showdown: boolean }
+  | { k: "info"; text: string };
+
+export type ServerMsg =
+  | { t: "state"; view: TableView }
+  | { t: "event"; e: TableEvent }
+  | { t: "chat"; nickname: string; avatar: string; text: string; emoji?: boolean; ts: number }
+  | { t: "error"; message: string }
+  | { t: "pong" };
+
+export type ClientMsg =
+  | { t: "sit"; seat: number; buyIn: number }
+  | { t: "topup"; amount: number }
+  | { t: "leave" }
+  | { t: "sitout"; value: boolean }
+  | { t: "action"; type: ActionType; amount?: number }
+  | { t: "chat"; text: string }
+  | { t: "emoji"; emoji: string }
+  | { t: "ping" };
+
+export const EMOJIS = ["👍", "😂", "😱", "🔥", "🤔", "👏", "😎", "🙏", "💀", "🍀"];
