@@ -245,7 +245,7 @@ async function main() {
       for (const [h, cards] of q.ownCards) {
         for (const m of p.msgs) {
           if (m.handNo !== h) continue;
-          const shownToAll = m.street === "complete" && wasShown(m.raw, q.id);
+          const shownToAll = (m.street === "complete" && wasShown(m.raw, q.id, q.seat)) || shownInResults(m.raw, q.seat) || (m.street === "showdown" && inShowdown(m.raw, q.id));
           for (const c of cards) {
             if (m.raw.includes(`"${c}"`) && !shownToAll && !onBoard(m.raw, c)) {
               fail(`VAZAMENTO: ${p.name} viu ${c} de ${q.name} na mão ${h} (rua ${m.street})`);
@@ -281,12 +281,37 @@ async function main() {
   process.exit(failures ? 1 : 0);
 }
 
-function wasShown(raw: string, playerId: string): boolean {
+/** Revelação do showdown: só quem continuou na mão (não desistiu) aparece com as cartas. */
+function inShowdown(raw: string, playerId: string): boolean {
+  try {
+    const m = JSON.parse(raw);
+    if (m.t !== "state" || m.view.street !== "showdown") return false;
+    const seat = m.view.seats.find((s: any) => s?.playerId === playerId);
+    if (m.view.seats.some((s: any) => s?.folded && s.cards && s.playerId !== m.view.you.playerId)) return false;
+    return !!seat && seat.inHand && !seat.folded;
+  } catch {
+    return false;
+  }
+}
+
+/** Evento de resultado: as cartas só podem vir de quem mostrou no showdown. */
+function shownInResults(raw: string, seat: number): boolean {
+  try {
+    const m = JSON.parse(raw);
+    if (m.t !== "event" || m.e.k !== "results") return false;
+    if (m.e.results.some((r: any) => r.cards && !r.handName)) return false;
+    return !!m.e.results.find((r: any) => r.seat === seat && r.cards && r.handName);
+  } catch {
+    return false;
+  }
+}
+
+function wasShown(raw: string, playerId: string, fallbackSeat?: number): boolean {
   try {
     const m = JSON.parse(raw);
     if (m.t !== "state") return false;
-    const seat = m.view.seats.find((s: any) => s?.playerId === playerId);
-    return !!seat && !!m.view.lastResults?.find((r: any) => r.seat === seat.seat && r.handName);
+    const seat = m.view.seats.find((s: any) => s?.playerId === playerId)?.seat ?? fallbackSeat;
+    return seat !== undefined && !!m.view.lastResults?.find((r: any) => r.seat === seat && r.handName);
   } catch {
     return false;
   }

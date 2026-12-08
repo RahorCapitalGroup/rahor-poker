@@ -189,7 +189,7 @@ function Recharges() {
 
 function Tables() {
   const [rows, load] = useLoad<any>("/api/master/tables", "tables");
-  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3 });
+  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3, fillBots: false });
   const [err, setErr] = useState<string | null>(null);
   const num = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: parseInt(e.target.value || "0", 10) });
   return (
@@ -214,6 +214,9 @@ function Tables() {
           <label>Banco de tempo (s)<input type="number" value={f.timeBankSeconds} onChange={num("timeBankSeconds")} /></label>
         </div>
         <label className="check"><input type="checkbox" checked={f.practice} onChange={(e) => setF({ ...f, practice: e.target.checked, name: e.target.checked && f.name === "Mesa Principal" ? "Treino com Bots" : f.name })} /> Mesa de treino com bots (fichas de brincadeira, não mexe na carteira)</label>
+        {f.practice && (
+          <label className="check"><input type="checkbox" checked={f.fillBots} onChange={(e) => setF({ ...f, fillBots: e.target.checked })} /> Completar a mesa com bots (deixa sempre um lugar livre)</label>
+        )}
         {f.practice && (
           <label>Bots ao abrir (o jogador pode pôr ou tirar bots na mesa)<input type="number" min={0} max={f.maxSeats - 1} value={f.bots} onChange={num("bots")} /></label>
         )}

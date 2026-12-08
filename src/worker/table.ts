@@ -23,6 +23,8 @@ interface Config {
   practice?: boolean;
   /** Bots que sentam ao abrir a mesa de treino. */
   bots?: number;
+  /** Treino: completa a mesa com bots (deixando um lugar livre para quem chegar). */
+  fillBots?: boolean;
 }
 
 const BOT_NAMES = ["Bot Ás", "Bot Rei", "Bot Dama", "Bot Valete", "Bot Coringa", "Bot Blefe", "Bot Sorte", "Bot Mestre"];
@@ -58,6 +60,8 @@ interface State {
   bankEndsAt: number | null;
   turnStartedAt: number | null;
   nextHandAt: number | null;
+  /** Showdown em câmera lenta: cartas já viradas, mesa abrindo carta a carta. */
+  reveal?: { board: number; at: number } | null;
   lastResults: ResultView[] | null;
   outbox: Stmt[][];
   outboxRetryAt: number | null;
@@ -99,7 +103,7 @@ export class PokerTable extends DurableObject<Env> {
   }
 
   private async schedule() {
-    const times = [this.s.nextHandAt, this.s.outboxRetryAt];
+    const times = [this.s.nextHandAt, this.s.outboxRetryAt, this.s.reveal?.at ?? null];
     if (handActive(this.s.hand) && this.s.hand.toAct !== null) times.push(this.s.bankEndsAt);
     const next = times.filter((t): t is number => typeof t === "number").sort((a, b) => a - b)[0];
     if (next === undefined) await this.ctx.storage.deleteAlarm();
@@ -122,6 +126,7 @@ export class PokerTable extends DurableObject<Env> {
           this.s.config = data as unknown as Config;
           this.s.seats = Array.from({ length: this.s.config.maxSeats }, () => null);
           if (this.s.config.practice) for (let i = 0; i < (this.s.config.bots ?? 0); i++) this.addBot();
+          this.fillWithBots();
           await this.save();
         }
         return ok();
@@ -170,8 +175,8 @@ export class PokerTable extends DurableObject<Env> {
         return ok();
       case "close":
         this.s.status = "closed";
-        this.event({ k: "info", text: "Mesa encerrada pelo Master Supreme. As fichas voltam para a carteira." });
-        if (!handActive(this.s.hand)) await this.betweenHands();
+        this.event({ k: "info", text: c?.practice ? "Mesa de treino encerrada." : "Mesa encerrada pelo Master Supreme. As fichas voltam para a carteira." });
+        if (!this.busy()) await this.betweenHands();
         await this.save();
         this.broadcast();
         return ok();
@@ -184,7 +189,7 @@ export class PokerTable extends DurableObject<Env> {
         const room = c.maxBuyIn - this.liveStack(i) - st.pendingTopup;
         const q = Math.max(0, Math.min(room, amount));
         st.pendingTopup += q;
-        if (!handActive(this.s.hand)) await this.applyTopups();
+        if (!this.busy()) await this.applyTopups();
         await this.save();
         this.broadcast();
         return ok({ queued: q });
@@ -194,7 +199,7 @@ export class PokerTable extends DurableObject<Env> {
         if (i !== null) {
           this.s.seats[i]!.leaving = true;
           this.runAutoTurns();
-          if (!handActive(this.s.hand)) await this.betweenHands();
+          if (!this.busy()) await this.betweenHands();
           await this.save();
           this.broadcast();
         }
@@ -349,7 +354,7 @@ export class PokerTable extends DurableObject<Env> {
         if (!Number.isInteger(amount) || amount <= 0) throw new UserError("Valor inválido");
         if (amount > room) throw new UserError(`Máximo na mesa: ${c.maxBuyIn}`);
         st.pendingTopup += amount;
-        if (!handActive(this.s.hand)) await this.applyTopups();
+        if (!this.busy()) await this.applyTopups();
         await this.save();
         return this.broadcast();
       }
@@ -362,7 +367,7 @@ export class PokerTable extends DurableObject<Env> {
         if (!Number.isInteger(amount) || amount <= 0) throw new UserError("Valor inválido");
         if (amount > max) throw new UserError(`Você tem ${Math.max(0, max)} fichas disponíveis na mesa.`);
         st.pendingCashout = (st.pendingCashout ?? 0) + amount;
-        if (!handActive(this.s.hand)) await this.applyTopups();
+        if (!this.busy()) await this.applyTopups();
         else this.event({ k: "info", text: `${st.nickname} vai guardar ${amount} fichas na carteira ao fim da mão.` });
         await this.save();
         return this.broadcast();
@@ -371,13 +376,20 @@ export class PokerTable extends DurableObject<Env> {
         const i = this.mySeat(pid);
         this.s.seats[i]!.leaving = true;
         this.runAutoTurns();
-        if (!handActive(this.s.hand)) await this.betweenHands();
+        if (!this.busy()) await this.betweenHands();
         await this.save();
         return this.broadcast();
       }
       case "bot": {
         if (!c.practice) throw new UserError("Bots só nas mesas de treino");
         this.mySeat(pid);
+        if (msg.op === "fill") {
+          c.fillBots = !!msg.value;
+          this.event({ k: "info", text: c.fillBots ? "Completar com bots: ligado." : "Completar com bots: desligado." });
+          if (c.fillBots && !this.busy()) { this.fillWithBots(); this.queueNextHand(1500); }
+          await this.save();
+          return this.broadcast();
+        }
         if (msg.op === "add") {
           if (!this.addBot()) throw new UserError("Mesa cheia");
           this.queueNextHand(1500);
@@ -387,7 +399,7 @@ export class PokerTable extends DurableObject<Env> {
           if (i < 0) throw new UserError("Não há bots na mesa");
           this.s.seats[i]!.leaving = true;
           this.runAutoTurns();
-          if (!handActive(this.s.hand)) await this.betweenHands();
+          if (!this.busy()) await this.betweenHands();
         }
         await this.save();
         return this.broadcast();
@@ -448,13 +460,33 @@ export class PokerTable extends DurableObject<Env> {
     return true;
   }
 
+  /** Treino com "completar": mantém a mesa cheia de bots, sempre com um lugar livre para gente. */
+  private fillWithBots() {
+    const c = this.s.config;
+    if (!c?.practice || !c.fillBots || this.s.status === "closed") return;
+    const active = () => this.s.seats.filter((x) => x && !x.leaving).length;
+    const target = Math.max(2, c.maxSeats - 1);
+    while (active() < target && this.addBot()) { /* senta mais um */ }
+    if (active() > target) {
+      // Mesa cheia: um bot levanta para abrir lugar.
+      for (let i = this.s.seats.length - 1; i >= 0; i--) {
+        const x = this.s.seats[i];
+        if (x && isBot(x.playerId) && !x.leaving) {
+          this.s.seats[i] = null;
+          this.event({ k: "info", text: `${x.nickname} levantou para abrir lugar.` });
+          break;
+        }
+      }
+    }
+  }
+
   private connected(pid: string): boolean {
     if (isBot(pid)) return true;
     return this.ctx.getWebSockets(pid).some((w) => w.readyState === WebSocket.OPEN);
   }
 
   private queueNextHand(delay: number) {
-    if (this.s.status !== "open" || handActive(this.s.hand)) return;
+    if (this.s.status !== "open" || this.busy()) return;
     const t = Date.now() + delay;
     if (this.s.nextHandAt === null || this.s.nextHandAt > t) this.s.nextHandAt = t;
   }
@@ -476,6 +508,7 @@ export class PokerTable extends DurableObject<Env> {
     for (const l of h.log.slice(logLen)) {
       this.event({ k: "action", seat: l.seat, nickname: this.s.seats[l.seat]?.nickname ?? "?", type: l.type, to: l.to, added: l.added, auto: l.auto });
     }
+    if (h.street === "complete" && h.shown.length > 1) return this.beginReveal(boardLen);
     if (h.board.length > boardLen) {
       // Pode ter aberto várias ruas (all-in): anuncia cada uma.
       const streets: [number, HandState["street"]][] = [[3, "flop"], [4, "turn"], [5, "river"]];
@@ -483,6 +516,37 @@ export class PokerTable extends DurableObject<Env> {
     }
     if (h.street === "complete") this.finishHand();
     else this.startTurn();
+  }
+
+  /** Mão em andamento ou showdown ainda sendo revelado. */
+  private busy(): boolean {
+    return handActive(this.s.hand) || !!this.s.reveal;
+  }
+
+  /** Showdown: vira as cartas de quem ficou e abre o resto da mesa devagar. */
+  private beginReveal(boardLen: number) {
+    const h = this.s.hand!;
+    this.s.turnEndsAt = this.s.bankEndsAt = this.s.turnStartedAt = null;
+    const allIn = h.board.length > boardLen;
+    this.s.reveal = { board: boardLen, at: Date.now() + (allIn ? 2500 : 1600) };
+    this.event({ k: "reveal", allIn, seats: h.shown.slice() });
+  }
+
+  private stepReveal() {
+    const h = this.s.hand;
+    const r = this.s.reveal;
+    if (!h || !r) { this.s.reveal = null; return; }
+    if (r.board < h.board.length) {
+      const n = r.board < 3 ? 3 : r.board + 1;
+      const name: HandState["street"] = n === 3 ? "flop" : n === 4 ? "turn" : "river";
+      r.board = n;
+      this.event({ k: "street", street: name, board: h.board.slice(0, n) });
+      // O river demora mais: é a carta do drama.
+      r.at = Date.now() + (n === 5 ? 2600 : n === 4 && h.board.length === 5 ? 3000 : 2400);
+      return;
+    }
+    this.s.reveal = null;
+    this.finishHand();
   }
 
   /** Define prazos para quem está na vez e resolve automaticamente ausentes. */
@@ -551,8 +615,10 @@ export class PokerTable extends DurableObject<Env> {
     for (const l of this.s.hand.log) {
       this.event({ k: "action", seat: l.seat, nickname: this.s.seats[l.seat]?.nickname ?? "?", type: l.type, to: l.to, added: l.added });
     }
-    if (this.s.hand.street === "complete") this.finishHand();
-    else this.startTurn();
+    if (this.s.hand.street === "complete") {
+      if (this.s.hand.shown.length > 1) this.beginReveal(0);
+      else this.finishHand();
+    } else this.startTurn();
     this.runAutoTurns();
     return true;
   }
@@ -572,10 +638,14 @@ export class PokerTable extends DurableObject<Env> {
         const abaixo = shownHands.filter((x) => x.hand!.score < r.hand!.score).sort((a, b) => b.hand!.score - a.hand!.score)[0];
         if (empatados.length > 1) why = "empate: pote dividido";
         else if (abaixo) {
+          const outro = this.s.seats[abaixo.seat]?.nickname ?? "o outro";
           const k = kickerDecisivo(r.hand, abaixo.hand!);
-          if (k) why = `venceu no kicker ${k}`;
+          if (abaixo.hand!.category < r.hand.category) why = `${r.hand.detail} vence ${abaixo.hand!.detail} de ${outro}`;
+          else if (k) why = `mesma mão de ${outro}, venceu no kicker ${k}`;
+          else why = `${r.hand.detail} é maior que ${abaixo.hand!.detail} de ${outro}`;
         }
       }
+      if (!showdown && r.won > 0) why = "os outros desistiram";
       return {
         seat: p.seat, nickname: this.s.seats[p.seat]?.nickname ?? "?", won: r.won, net: p.stack - p.startStack,
         handName: shown ? r.hand?.detail : undefined, bestCards: shown ? r.hand?.cards : undefined, why,
@@ -634,7 +704,7 @@ export class PokerTable extends DurableObject<Env> {
   /** Entre mãos: saídas, recargas e encerramento. */
   private async betweenHands() {
     const c = this.s.config;
-    if (!c || handActive(this.s.hand)) return;
+    if (!c || this.busy()) return;
     await this.flushOutbox();
     await this.applyTopups();
     for (let i = 0; i < this.s.seats.length; i++) {
@@ -654,6 +724,7 @@ export class PokerTable extends DurableObject<Env> {
         this.event({ k: "info", text: `${st.nickname} recebeu ${c.maxBuyIn} fichas de treino para continuar.` });
       }
     }
+    this.fillWithBots();
     await this.flushOutbox();
     if (this.s.status === "closed") {
       this.s.nextHandAt = null;
@@ -745,7 +816,8 @@ export class PokerTable extends DurableObject<Env> {
       }
       this.runAutoTurns();
     }
-    if (!handActive(this.s.hand) && this.s.nextHandAt !== null && now >= this.s.nextHandAt - 50) {
+    if (this.s.reveal && now >= this.s.reveal.at - 50) this.stepReveal();
+    if (!this.busy() && this.s.nextHandAt !== null && now >= this.s.nextHandAt - 50) {
       this.s.nextHandAt = null;
       await this.betweenHands();
       if (this.s.status === "open") this.startNewHand();
@@ -802,23 +874,26 @@ export class PokerTable extends DurableObject<Env> {
   viewFor(pid: string): TableView {
     const c = this.s.config!;
     const h = this.s.hand;
-    const showdownDone = !!h && h.street === "complete";
+    const revealing = !!h && !!this.s.reveal;
+    const showdownDone = !!h && h.street === "complete" && !revealing;
+    const wonOf = (seat: number) => h?.results?.find((x) => x.seat === seat)?.won ?? 0;
     const seats: (SeatView | null)[] = this.s.seats.map((st, i) => {
       if (!st) return null;
       // Só associa a mão a quem estava sentado nela (lugar pode ter mudado de dono).
       const hp = h?.players.find((p) => p.seat === i && p.id === st.playerId);
       const isMine = st.playerId === pid;
-      const revealed = !!hp && showdownDone && h!.shown.includes(i);
+      const revealed = !!hp && (showdownDone || revealing) && h!.shown.includes(i);
       return {
         seat: i,
         playerId: st.playerId,
         nickname: st.nickname,
         avatar: st.avatar,
-        stack: hp && !showdownDone ? hp.stack : st.stack,
-        bet: hp && !showdownDone ? hp.bet : 0,
+        stack: hp && revealing ? hp.stack - wonOf(i) : hp && !showdownDone ? hp.stack : st.stack,
+        bet: hp && !showdownDone && !revealing ? hp.bet : 0,
         inHand: !!hp && !showdownDone,
         folded: !!hp?.folded,
         allIn: !!hp?.allIn && !showdownDone,
+        // (na revelação, quem ficou na mão segue marcado como all-in)
         connected: this.connected(st.playerId),
         sittingOut: st.sitOut || st.away,
         leaving: st.leaving,
@@ -837,10 +912,11 @@ export class PokerTable extends DurableObject<Env> {
       tableId: c.id, name: c.name, status: this.s.status, smallBlind: c.smallBlind, bigBlind: c.bigBlind,
       maxSeats: c.maxSeats, minBuyIn: c.minBuyIn, maxBuyIn: c.maxBuyIn, actionSeconds: c.actionSeconds,
       practice: !!c.practice,
+      fillBots: !!c.fillBots,
       seats,
       handNo: this.s.handNo,
-      street: h?.street ?? null,
-      board: h ? h.board.slice() : [],
+      street: revealing ? "showdown" : h?.street ?? null,
+      board: h ? h.board.slice(0, revealing ? this.s.reveal!.board : 5) : [],
       pots: showdownDone ? [] : pots,
       totalPot: h && !showdownDone ? totalPot(h) : 0,
       button: h?.button ?? this.s.button,

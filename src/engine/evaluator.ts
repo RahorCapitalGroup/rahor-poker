@@ -37,10 +37,10 @@ export interface HandValue {
   detail: string;
 }
 
+// Como se fala na mesa: figuras por nome (Ases, Reis, Damas, Valetes), números como número ("Par de 3").
 const NOME_POSTO: Record<number, [string, string]> = {
-  2: ["Dois", "Dois"], 3: ["Três", "Três"], 4: ["Quatro", "Quatros"], 5: ["Cinco", "Cincos"], 6: ["Seis", "Seis"],
-  7: ["Sete", "Setes"], 8: ["Oito", "Oitos"], 9: ["Nove", "Noves"], 10: ["Dez", "Dez"], 11: ["Valete", "Valetes"],
-  12: ["Dama", "Damas"], 13: ["Rei", "Reis"], 14: ["Ás", "Ases"],
+  2: ["2", "2"], 3: ["3", "3"], 4: ["4", "4"], 5: ["5", "5"], 6: ["6", "6"], 7: ["7", "7"], 8: ["8", "8"],
+  9: ["9", "9"], 10: ["10", "10"], 11: ["Valete", "Valetes"], 12: ["Dama", "Damas"], 13: ["Rei", "Reis"], 14: ["Ás", "Ases"],
 };
 const um = (r: number) => NOME_POSTO[r][0];
 const varios = (r: number) => NOME_POSTO[r][1];

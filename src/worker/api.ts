@@ -518,12 +518,43 @@ route("POST", "/api/master/tables", async (req, env) => {
   // Bots só em mesa de treino: as fichas de brincadeira nunca se misturam com as da carteira.
   const practice = b.practice === true;
   const bots = practice ? int(b.bots ?? 0, "Bots", 0, maxSeats - 1) : 0;
+  const fillBots = practice && b.fillBots === true;
+  const id = await createTable(env, { name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots, fillBots, ownerId: null });
+  return json({ ok: true, id });
+});
+
+async function createTable(env: Env, t: {
+  name: string; smallBlind: number; bigBlind: number; maxSeats: number; actionSeconds: number; timeBankSeconds: number;
+  minBuyIn: number; maxBuyIn: number; practice: boolean; bots: number; fillBots: boolean; ownerId: string | null;
+}): Promise<string> {
   const id = randomId(9);
-  const config = { id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots };
+  const { ownerId, ...config } = t;
   await env.DB.prepare(
-    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?)",
-  ).bind(id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, Date.now(), practice ? 1 : 0, bots).run();
-  await tableCall(env, id, "init", config);
+    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots,fill_bots,owner_id) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?)",
+  ).bind(id, t.name, t.smallBlind, t.bigBlind, t.maxSeats, t.actionSeconds, t.timeBankSeconds, t.minBuyIn, t.maxBuyIn, Date.now(), t.practice ? 1 : 0, t.bots, t.fillBots ? 1 : 0, ownerId).run();
+  await tableCall(env, id, "init", { id, ...config });
+  return id;
+}
+
+// Qualquer jogador pode abrir a própria mesa de treino: fichas de brincadeira, nada sai da carteira.
+route("POST", "/api/tables/practice", async (req, env) => {
+  const p = await requirePlayer(req, env);
+  const b = await body(req);
+  const blinds: Record<string, [number, number]> = { baixo: [5, 10], medio: [25, 50], alto: [100, 200] };
+  const [smallBlind, bigBlind] = blinds[String(b.level ?? "baixo")] ?? blinds.baixo;
+  const maxSeats = int(b.maxSeats ?? 6, "Lugares", 2, 9);
+  const bots = int(b.bots ?? Math.min(3, maxSeats - 1), "Bots", 0, maxSeats - 1);
+  const fillBots = b.fillBots === true;
+  // Uma mesa de treino aberta por jogador: a anterior é encerrada.
+  const old = await env.DB.prepare("SELECT id FROM poker_tables WHERE owner_id=? AND practice=1 AND status!='closed'").bind(p.id).all<{ id: string }>();
+  for (const t of old.results) {
+    await tableCall(env, t.id, "close", {}).catch(() => {});
+    await env.DB.prepare("UPDATE poker_tables SET status='closed' WHERE id=?").bind(t.id).run();
+  }
+  const id = await createTable(env, {
+    name: `Treino de ${p.nickname}`.slice(0, 40), smallBlind, bigBlind, maxSeats, actionSeconds: 30, timeBankSeconds: 60,
+    minBuyIn: bigBlind * 20, maxBuyIn: bigBlind * 100, practice: true, bots, fillBots, ownerId: p.id,
+  });
   return json({ ok: true, id });
 });
 

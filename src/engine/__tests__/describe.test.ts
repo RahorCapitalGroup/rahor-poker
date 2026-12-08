@@ -7,7 +7,7 @@ describe("descrição das mãos e desempate", () => {
     const board8 = ["3d", "5s", "Ac", "As", "5c"];
     const duro = evaluateBest(["Kd", "2h", ...board8]);
     const gab = evaluateBest(["6d", "2c", ...board8]);
-    expect(duro.detail).toBe("Dois pares: Ases e Cincos");
+    expect(duro.detail).toBe("Dois pares: Ases e 5");
     expect(duro.score).toBeGreaterThan(gab.score);
     expect(kickerDecisivo(duro, gab)).toBe("Rei");
     // Mão 7: Damas e Cincos vence Damas e Três (não é kicker)
@@ -22,7 +22,7 @@ describe("descrição das mãos e desempate", () => {
   });
   it("textos", () => {
     expect(evaluateBest(["9c", "Tc", "Qd", "Js", "Kc", "2h", "3h"]).detail).toBe("Sequência até Rei");
-    expect(evaluateBest(["5c", "5d", "5h", "8s", "8c", "2h", "3h"]).detail).toBe("Full house: Cincos com Oitos");
-    expect(evaluateBest(["7c", "7d", "Ah", "8s", "2c", "Kh", "3h"]).detail).toBe("Par de Setes");
+    expect(evaluateBest(["5c", "5d", "5h", "8s", "8c", "2h", "3h"]).detail).toBe("Full house: 5 com 8");
+    expect(evaluateBest(["7c", "7d", "Ah", "8s", "2c", "Kh", "3h"]).detail).toBe("Par de 7");
   });
 });

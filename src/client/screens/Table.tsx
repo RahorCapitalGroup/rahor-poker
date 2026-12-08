@@ -38,11 +38,16 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
   const [dealKey, setDealKey] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const viewRef = useRef<TableView | null>(null);
+  const [drama, setDrama] = useState<"allin" | "showdown" | null>(null);
+  const [showWin, setShowWin] = useState<{ results: ResultView[]; showdown: boolean } | null>(null);
+  const winTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const onEvent = useCallback((e: TableEvent) => {
     const v = viewRef.current;
     switch (e.k) {
       case "hand_start":
+        setDrama(null);
+        setShowWin(null);
         setWinners(new Set());
         setFlash({});
         setDealKey((k) => k + 1);
@@ -63,12 +68,25 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         push({ k: "act", seat: e.seat, nickname: e.nickname, type: e.type, to: e.to, added: e.added, auto: e.auto });
         break;
       }
+      case "reveal":
+        setDrama(e.allIn ? "allin" : "showdown");
+        sfx.drama();
+        say(e.allIn ? "All-in! Mostrem as cartas." : "Showdown! Cartas na mesa.", true);
+        push({ k: "info", text: e.allIn ? "🔥 ALL-IN! Cartas viradas, a mesa vai abrindo…" : "🃏 Showdown: cartas viradas." });
+        break;
       case "street":
+        if (v?.street === "showdown") sfx.heartbeat();
         sfx.deal();
         say(STREET_PT[e.street] ?? e.street);
         push({ k: "street", street: e.street, board: e.board, pot: v?.totalPot ?? 0 });
         break;
       case "results": {
+        setDrama(null);
+        if (e.results.some((r) => r.won > 0)) {
+          setShowWin({ results: e.results, showdown: e.showdown });
+          clearTimeout(winTimer.current);
+          winTimer.current = setTimeout(() => setShowWin(null), e.showdown ? 5500 : 2600);
+        }
         const w = e.results.filter((r) => r.won > 0);
         setWinners(new Set(w.map((r) => r.seat)));
         if (w.some((r) => r.seat === v?.you.seat)) sfx.win();
@@ -161,12 +179,13 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
       </header>
 
       <div className="felt-wrap">
-        <div className="felt">
+        <div className={`felt ${view.street === "showdown" ? "revealing" : ""}`}>
+          {view.street === "showdown" && <div className={`drama-tag ${drama ?? ""}`}>{drama === "allin" ? "🔥 ALL-IN" : "SHOWDOWN"}</div>}
           <div className="felt-logo"><img src="/icon.svg" alt="" /><span>RAHOR POKER</span></div>
           <div className="board">
             {[0, 1, 2, 3, 4].map((i) => (
               <div className="slot" key={i}>
-                {view.board[i] && <PlayingCard key={`${view.handNo}-${i}`} card={view.board[i]} size="md" highlight={winnerCards.has(view.board[i])} />}
+                {view.board[i] && <PlayingCard key={`${view.handNo}-${i}`} card={view.board[i]} size="md" highlight={winnerCards.has(view.board[i])} delay={i < 3 ? i * 260 : 0} />}
               </div>
             ))}
           </div>
@@ -185,6 +204,39 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         </div>
       </div>
 
+      {showWin && (
+        <div className="win-show" onClick={() => setShowWin(null)}>
+          {showWin.results.filter((r) => r.won > 0).map((r) => {
+            const hole = new Set(r.cards ?? []);
+            return (
+              <div key={r.seat} className="win-card">
+                <div className="win-title">🏆 <b>{r.seat === view.you.seat ? "Você" : r.nickname}</b> leva <b>{fmt(r.won)}</b></div>
+                {r.bestCards && (
+                  <div className="win-cards">
+                    {r.bestCards.map((c, k) => (
+                      <span key={c} className={`wc ${hole.has(c) ? "from-hand" : ""}`}>
+                        <PlayingCard card={c} size="md" highlight delay={250 + k * 180} />
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {r.handName && <div className="win-hand">{r.handName}</div>}
+                {r.why && <div className="win-why">{r.why}</div>}
+                {r.bestCards && r.cards && <small className="win-legend">▲ cartas da mão dele · as outras são da mesa</small>}
+              </div>
+            );
+          })}
+          {showWin.showdown && (
+            <div className="win-losers">
+              {showWin.results.filter((r) => r.won === 0 && r.cards).map((r) => (
+                <span key={r.seat} className="loser">
+                  {r.seat === view.you.seat ? "Você" : r.nickname}: <span className="mini-cards">{r.cards!.map((c) => <PlayingCard key={c} card={c} size="sm" />)}</span> {r.handName}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {error && <div className="toast err">{error}</div>}
       {view.lastResults && !view.toAct && (
         <div className="results-banner">
@@ -253,6 +305,10 @@ function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit
           ? s.cards.map((c, k) => <PlayingCard key={c} card={c} size={mine ? "md" : "sm"} delay={k * 120} highlight={winnerCards.has(c)} dim={s.folded} />)
           : [0, 1].map((k) => <PlayingCard key={k} hidden size="sm" delay={k * 120} dim={s.folded} />))}
       </div>
+      {view.street === "showdown" && s.cards && !s.folded && (() => {
+        const d = describeHand(s.cards, view.board);
+        return d ? <span className="sd-hand" key={view.board.length}>{d.label}</span> : null;
+      })()}
       <div className="plate">
         {isTurn && <svg className="timer" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16" style={{ strokeDashoffset: `${100 - pct * 100}`, stroke: inBank ? "#e5533d" : "#D4AF37" }} pathLength={100} /></svg>}
         <div className="avatar">{s.avatar}</div>
@@ -589,6 +645,7 @@ function BottomPanel({ view, send, chat, log, meWallet, go }: {
             <>
               <p className="muted small">Mesa de treino: {fmt(mine.stack)} fichas de brincadeira. Nada aqui mexe na sua carteira.</p>
               <div className="row wrap">
+                <button className={`btn sm ${view.fillBots ? "gold" : ""}`} onClick={() => send({ t: "bot", op: "fill", value: !view.fillBots })}>{view.fillBots ? "✓ Completar com bots" : "Completar com bots"}</button>
                 <button className="btn sm" onClick={() => send({ t: "bot", op: "add" })}>+ Bot</button>
                 <button className="btn sm" onClick={() => send({ t: "bot", op: "remove" })}>− Bot</button>
                 <button className="btn sm" disabled={mine.stack + view.you.pendingTopup >= view.maxBuyIn} onClick={() => send({ t: "topup", amount: view.maxBuyIn - mine.stack - view.you.pendingTopup })}>Recarregar fichas</button>
