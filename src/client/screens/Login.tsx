@@ -25,16 +25,35 @@ export function Login({ onLogged }: { onLogged: () => void }) {
     }).catch(() => setCfg({ passaporte: false, origem: "" }));
   }, []);
 
+  const voltar = () => location.origin + "/?passaporte=1";
+  const origemPass = () => cfg?.origem || "https://rahorgroup.com";
+  const naoAtivo = () => {
+    setMsg({ ok: false, text: "O login pelo Passaporte está sendo ativado. Enquanto isso, entre com convite e PIN." });
+    setShowPin(true);
+  };
+
+  function criarPassaporte() {
+    location.href = `${origemPass()}/conta/cadastro.html?next=${encodeURIComponent(voltar())}`;
+  }
+
   async function entrarPassaporte(c = cfg!) {
     unlockAudio();
+    if (!c?.passaporte) return naoAtivo();
     setBusy(true);
     setMsg(null);
+    let r: Response;
     try {
-      const r = await fetch(`${c.origem}/api/passaporte/poker-ticket`, { credentials: "include" });
+      r = await fetch(`${c.origem}/api/passaporte/poker-ticket`, { credentials: "include" });
+    } catch {
+      setBusy(false);
+      return naoAtivo();
+    }
+    try {
       if (r.status === 401) {
-        location.href = `${c.origem}/conta/entrar.html?next=${encodeURIComponent(location.origin + "/?passaporte=1")}`;
+        location.href = `${c.origem}/conta/entrar.html?next=${encodeURIComponent(voltar())}`;
         return;
       }
+      if (r.status === 404) return naoAtivo();
       const d: any = await r.json();
       if (!r.ok) throw new Error(d.error === "sem_arroba" ? "Crie o seu @ no Passaporte antes de jogar." : "O Passaporte não liberou o acesso agora.");
       const res = await api("/api/auth/passaporte", { body: { ticket: d.ticket } });
@@ -78,15 +97,16 @@ export function Login({ onLogged }: { onLogged: () => void }) {
         <h1>Rahor <span>Poker</span></h1>
         <p className="muted">Clube privado de Texas Hold'em</p>
       </div>
-      {cfg?.passaporte && (
+      {cfg && (
         <div className="panel form">
-          <button className="btn gold big" onClick={() => entrarPassaporte()} disabled={busy}>Entrar com o Passaporte Rahor</button>
-          <p className="muted small">Um login para todo o ecossistema Rahor. Na primeira vez, confirmamos que você tem 18 anos ou mais.</p>
+          <button className="btn gold big" onClick={() => entrarPassaporte()} disabled={busy}>{busy ? "…" : "Entrar com o Passaporte Rahor"}</button>
+          <button className="btn" onClick={criarPassaporte} disabled={busy}>Criar meu Passaporte grátis</button>
+          <p className="muted small">Um login para todo o ecossistema Rahor. Ainda não tem conta? Crie o Passaporte e você volta direto para a mesa. Na primeira vez, confirmamos que você tem 18 anos ou mais.</p>
           {msg && !showPin && <p className={msg.ok ? "ok" : "err"}>{msg.text}</p>}
           {!showPin && <button className="link" onClick={() => setShowPin(true)}>Tenho convite e PIN</button>}
         </div>
       )}
-      {(!cfg?.passaporte || showPin) && <form className="panel form" onSubmit={submit}>
+      {(!cfg || showPin) && <form className="panel form" onSubmit={submit}>
         <div className="tabs">
           <button type="button" className={mode === "login" ? "on" : ""} onClick={() => setMode("login")}>Entrar</button>
           <button type="button" className={mode === "register" ? "on" : ""} onClick={() => setMode("register")}>Tenho convite</button>

@@ -5,7 +5,6 @@ import type { Env } from "./env";
 let cache: { at: number; values: Record<string, string> } | null = null;
 
 export async function withConfig(env: Env): Promise<Env> {
-  if (env.SESSION_SECRET && env.SESSION_SECRET.length >= 32 && env.CPF_PEPPER) return env;
   if (!cache || Date.now() - cache.at > 5 * 60_000) {
     try {
       const rows = await env.DB.prepare("SELECT key, value FROM app_config").all<{ key: string; value: string }>();
@@ -20,5 +19,6 @@ export async function withConfig(env: Env): Promise<Env> {
     SESSION_SECRET: env.SESSION_SECRET || v.SESSION_SECRET,
     CPF_PEPPER: env.CPF_PEPPER || v.CPF_PEPPER,
     MASTER_PASSWORD_SHA256: env.MASTER_PASSWORD_SHA256 || v.MASTER_PASSWORD_SHA256,
+    PASSAPORTE_CHAVE_PUBLICA: env.PASSAPORTE_CHAVE_PUBLICA || v.PASSAPORTE_CHAVE_PUBLICA,
   } as Env;
 }
