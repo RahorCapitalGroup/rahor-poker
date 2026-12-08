@@ -12,6 +12,7 @@ const LOCK_MINUTES = 15;
 const AVATARS = ["♠", "♥", "♦", "♣", "🦁", "🐺", "🦅", "🐉", "👑", "🎩", "🃏", "🍀", "🔥", "⭐", "🎲", "🥃"];
 
 export interface PlayerRow {
+  master?: number;
   id: string;
   nickname: string;
   avatar: string;
@@ -189,6 +190,16 @@ route("POST", "/api/auth/passaporte", async (req, env) => {
   } else if (p.arroba !== t.u) {
     await env.DB.prepare("UPDATE players SET arroba=? WHERE id=?").bind(t.u, p.id).run(); // @ trocado no Passaporte
   }
+  // Master Supreme: o nível vem do Passaporte e é reconferido a cada login (perde o poder se o nível mudar).
+  const master = t.nivel === "master" ? 1 : 0;
+  if (master) {
+    await env.DB.prepare(
+      "UPDATE players SET master=1, status='active', idade_status=CASE WHEN idade_status='verificado' THEN idade_status ELSE 'verificado' END, idade_metodo=COALESCE(idade_metodo,'master_passaporte'), idade_verificada_em=COALESCE(idade_verificada_em,?) WHERE id=?",
+    ).bind(Date.now(), p.id).run();
+  } else if (p.master) {
+    await env.DB.prepare("UPDATE players SET master=0 WHERE id=?").bind(p.id).run();
+  }
+  if (master || p.master) p = (await env.DB.prepare("SELECT * FROM players WHERE id=?").bind(p.id).first<PlayerRow & Record<string, unknown>>())!;
   return finishLogin(req, env, p);
 });
 
@@ -236,7 +247,7 @@ route("POST", "/api/idade", async (req, env) => {
 
 route("GET", "/api/me", async (req, env) => {
   const p = await requirePlayer(req, env);
-  return json({ id: p.id, nickname: p.nickname, avatar: p.avatar, balance: await balance(env.DB, p.id, "wallet") });
+  return json({ id: p.id, nickname: p.nickname, avatar: p.avatar, master: !!p.master, balance: await balance(env.DB, p.id, "wallet") });
 });
 
 route("GET", "/api/me/ledger", async (req, env) => {
@@ -351,7 +362,7 @@ route("POST", "/api/master/login", async (req, env) => {
 
 route("GET", "/api/master/whoami", async (req, env) => {
   const a = await authorizeMaster(req, env);
-  return json({ ok: a.ok, who: a.ok ? a.who : null, mode: env.ACCESS_AUD ? "access" : env.MASTER_PASSWORD || env.MASTER_PASSWORD_SHA256 ? "password" : env.DEV_MODE === "1" ? "dev" : "none" });
+  return json({ ok: a.ok, who: a.ok ? a.who : null, passaporte: passaporteAtivo(env), mode: env.ACCESS_AUD ? "access" : env.MASTER_PASSWORD || env.MASTER_PASSWORD_SHA256 ? "password" : env.DEV_MODE === "1" ? "dev" : "none" });
 });
 
 route("GET", "/api/master/players", async (req, env) => {

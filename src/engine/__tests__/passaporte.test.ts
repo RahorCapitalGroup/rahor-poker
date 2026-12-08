@@ -63,3 +63,37 @@ describe("bilhete do Passaporte", () => {
     expect(await validarBilhete(tk, b.env)).toBeNull();
   });
 });
+
+describe("bilhete HMAC do Passaporte (mesmo formato do rFM)", () => {
+  // Reproduz exatamente o assinarTicketRfm do core-web, com o rótulo "poker-ticket".
+  async function assinar(base: string, dados: object) {
+    const enc = new TextEncoder();
+    const b64u = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const hmac = async (k: string, t: string) => crypto.subtle.sign("HMAC", await crypto.subtle.importKey("raw", enc.encode(k), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]), enc.encode(t));
+    const hex = [...new Uint8Array(await hmac(base, "poker-ticket"))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    const corpo = b64u(enc.encode(JSON.stringify(dados)));
+    return { hex, ticket: `${corpo}.${b64u(await hmac(hex, corpo))}` };
+  }
+  const t = () => Math.floor(Date.now() / 1000);
+  const dados = () => ({ iss: "rahorgroup.com", aud: "poker", sub: "uid-1", u: "ramon", nivel: "master", jti: crypto.randomUUID(), iat: t(), exp: t() + 120 });
+
+  it("aceita o bilhete certo e traz o nível", async () => {
+    const { hex, ticket } = await assinar("chave-de-servico", dados());
+    const env = { PASSAPORTE_TICKET_SEGREDO: hex } as any;
+    const b = await validarBilhete(ticket, env);
+    expect(b?.u).toBe("ramon");
+    expect(b?.nivel).toBe("master");
+  });
+
+  it("recusa segredo errado, adulteração e audiência de outro app", async () => {
+    const { ticket } = await assinar("outra-chave", dados());
+    const { hex } = await assinar("chave-de-servico", dados());
+    const env = { PASSAPORTE_TICKET_SEGREDO: hex } as any;
+    expect(await validarBilhete(ticket, env)).toBeNull();
+    const ok = (await assinar("chave-de-servico", dados())).ticket;
+    const [c, s] = ok.split(".");
+    const falso = b64url(new TextEncoder().encode(JSON.stringify({ ...JSON.parse(atob(c.replace(/-/g, "+").replace(/_/g, "/"))), nivel: "master", u: "intruso" })));
+    expect(await validarBilhete(`${falso}.${s}`, env)).toBeNull();
+    expect(await validarBilhete((await assinar("chave-de-servico", { ...dados(), aud: "rfm" })).ticket, env)).toBeNull();
+  });
+});

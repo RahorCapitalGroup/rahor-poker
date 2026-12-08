@@ -59,6 +59,7 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
         <button className="btn gold" onClick={() => setAskOpen(true)}>Pedir fichas</button>
         <button className="btn" onClick={() => go("/historico")}>Histórico</button>
         <button className="btn" onClick={() => setHelpOpen(true)}>Como jogar</button>
+        {me.master && <button className="btn" onClick={() => go("/master")}>Painel Master</button>}
       </div>
       {helpOpen && <HandRankings onClose={() => setHelpOpen(false)} />}
       {msg && <p className="ok" onClick={() => setMsg(null)}>{msg}</p>}

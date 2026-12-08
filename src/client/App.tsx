@@ -6,7 +6,7 @@ import { Table } from "./screens/Table";
 import { HandReplay, HistoryList } from "./screens/History";
 import { Master } from "./screens/Master";
 
-export interface Me { id: string; nickname: string; avatar: string; balance: number }
+export interface Me { id: string; nickname: string; avatar: string; balance: number; master?: boolean }
 
 export function App() {
   const [path, setPath] = useState(location.pathname);

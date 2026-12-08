@@ -16,6 +16,8 @@ export interface Env {
   MASTER_PASSWORD_SHA256?: string;
   /** Passaporte Rahor: chave PÚBLICA (JWK, ECDSA P-256) que valida os bilhetes do poker. */
   PASSAPORTE_CHAVE_PUBLICA?: string;
+  /** Passaporte Rahor: segredo do bilhete HMAC (HMAC-SHA256 da chave de serviço com "poker-ticket", em hex). */
+  PASSAPORTE_TICKET_SEGREDO?: string;
   /** Origem do Passaporte (padrão https://rahorgroup.com). */
   PASSAPORTE_ORIGEM?: string;
   /** Segredo para o HMAC do CPF (impede contas repetidas sem guardar o CPF). */

@@ -5,7 +5,7 @@ import { Logo } from "../components/Card";
 type Tab = "jogadores" | "convites" | "recargas" | "mesas" | "extrato" | "auditoria";
 
 export function Master({ go }: { go: (p: string) => void }) {
-  const [auth, setAuth] = useState<{ ok: boolean; mode: string; who: string | null } | null>(null);
+  const [auth, setAuth] = useState<{ ok: boolean; mode: string; who: string | null; passaporte?: boolean } | null>(null);
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("jogadores");
@@ -21,6 +21,12 @@ export function Master({ go }: { go: (p: string) => void }) {
       <div className="screen center">
         <Logo size={72} />
         <h2>Painel Master Supreme</h2>
+        {auth.passaporte && (
+          <div className="panel form">
+            <button className="btn gold big" onClick={() => location.assign("/?passaporte=1&volta=" + encodeURIComponent("/master"))}>Entrar com o Passaporte Rahor</button>
+            <p className="muted small">O Passaporte com nível Master abre o painel direto, sem senha.</p>
+          </div>
+        )}
         {auth.mode === "password" ? (
           <form className="panel form" onSubmit={async (e) => {
             e.preventDefault();
@@ -32,7 +38,7 @@ export function Master({ go }: { go: (p: string) => void }) {
           </form>
         ) : auth.mode === "access" ? (
           <p className="muted">Acesso protegido pelo Cloudflare Access. Recarregue a página para autenticar.</p>
-        ) : <p className="err">Painel não configurado. Veja o README.</p>}
+        ) : !auth.passaporte ? <p className="err">Painel não configurado. Veja o README.</p> : null}
         <button className="link" onClick={() => go("/")}>Voltar</button>
       </div>
     );
