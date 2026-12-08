@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SeatView, TableEvent, TableView } from "../../shared/protocol";
 import { EMOJIS } from "../../shared/protocol";
 import { PlayingCard } from "../components/Card";
+import { HandRankings } from "../components/HandRankings";
+import { describeHand } from "../lib/handHelp";
 import { fmt } from "../lib/api";
 import { setPrefs, usePrefs } from "../lib/prefs";
 import { sfx, unlockAudio } from "../lib/sound";
@@ -15,8 +17,8 @@ const ACTION_PT: Record<string, string> = { fold: "Desistiu", check: "Passou", c
 function seatPos(seat: number, max: number, mySeat: number | null, portrait: boolean) {
   const rel = (seat - (mySeat ?? 0) + max) % max;
   const angle = Math.PI / 2 + (rel / max) * Math.PI * 2;
-  const rx = portrait ? 40 : 45;
-  const ry = portrait ? 43 : 38;
+  const rx = portrait ? 45 : 45;
+  const ry = portrait ? 44 : 38;
   return { left: `${50 + rx * Math.cos(angle)}%`, top: `${50 + ry * Math.sin(angle)}%` };
 }
 
@@ -26,6 +28,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
   const [flash, setFlash] = useState<Record<number, string>>({});
   const [winners, setWinners] = useState<Set<number>>(new Set());
   const [dealKey, setDealKey] = useState(0);
+  const [helpOpen, setHelpOpen] = useState(false);
   const viewRef = useRef<TableView | null>(null);
 
   const onEvent = useCallback((e: TableEvent) => {
@@ -111,6 +114,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
 
   const mySeat = view.you.seat;
   const me_ = mySeat !== null ? view.seats[mySeat] : null;
+  const myHand = me_ && !me_.folded ? describeHand(me_.cards, view.board) : null;
   const winnerCards = new Set((view.lastResults ?? []).filter((r) => r.won > 0).flatMap((r) => r.bestCards ?? []));
 
   return (
@@ -122,6 +126,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
           <small>Blinds {fmt(view.smallBlind)}/{fmt(view.bigBlind)} · Mão #{view.handNo}{view.status === "paused" ? " · PAUSADA" : ""}</small>
         </div>
         <div className="top-icons">
+          <button className="icon help-btn" title="Classificação das mãos" onClick={() => setHelpOpen(true)}>?</button>
           <button className="icon" title="Som" onClick={() => setPrefs({ sound: !prefs.sound })}>{prefs.sound ? "🔊" : "🔇"}</button>
           <button className="icon" title="Voz" onClick={() => setPrefs({ voice: !prefs.voice })}>{prefs.voice ? "🗣️" : "🤐"}</button>
           <span className={`dot ${connected ? "on" : ""}`} title={connected ? "Conectado" : "Reconectando"} />
@@ -161,7 +166,11 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         </div>
       )}
 
+      {myHand && view.street !== "complete" && (
+        <button className="my-hand" onClick={() => setHelpOpen(true)}>Sua mão: <b>{myHand.label}</b> <span>ver ranking ›</span></button>
+      )}
       <ActionBar view={view} send={send} me={me_} />
+      {helpOpen && <HandRankings current={myHand} onClose={() => setHelpOpen(false)} />}
       <BottomPanel view={view} send={send} chat={chat} log={log} meWallet={me.balance} />
     </div>
   );

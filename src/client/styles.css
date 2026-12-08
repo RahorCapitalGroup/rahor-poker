@@ -183,12 +183,13 @@ small { display: block; color: var(--muted); font-size: 12px; }
 .chat-form { display: flex; gap: 6px; }
 .chat-peek { font-size: 13px; margin-top: 4px; color: var(--champ); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.landscape.table-screen { display: grid; grid-template-columns: 1fr 320px; grid-template-rows: auto 1fr auto auto; gap: 6px 10px; }
+.landscape.table-screen { display: grid; grid-template-columns: 1fr 320px; grid-template-rows: auto 1fr auto auto auto; gap: 6px 10px; align-content: end; }
 .landscape .table-top { grid-column: 1 / 3; }
-.landscape .felt-wrap { grid-row: 2 / 5; padding: 30px 60px; }
+.landscape .felt-wrap { grid-row: 2 / 6; padding: 30px 60px; }
 .landscape .results-banner, .landscape .toast { grid-column: 2; }
-.landscape .action-bar { grid-column: 2; grid-row: 3; }
-.landscape .bottom-panel { grid-column: 2; grid-row: 4; }
+.landscape .my-hand { grid-row: 3; }
+.landscape .action-bar { grid-column: 2; grid-row: 4; }
+.landscape .bottom-panel { grid-column: 2; grid-row: 5; }
 @media (max-width: 760px) {
   .landscape.table-screen { grid-template-columns: 1fr 240px; }
   .landscape .felt-wrap { padding: 26px 46px; }
@@ -211,3 +212,33 @@ small { display: block; color: var(--muted); font-size: 12px; }
 .mini-cards { display: flex; gap: 2px; }
 .step-text { text-align: center; color: var(--champ); font-weight: 700; min-height: 22px; }
 .replay-pot { text-align: center; color: var(--champ); font-weight: 700; margin: 0 0 10px; }
+
+/* ---------- Ajuda: classificação das mãos ---------- */
+.help-btn { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--gold) !important; color: var(--gold); font-weight: 800; font-size: 15px !important; display: inline-flex; align-items: center; justify-content: center; }
+.rankings { position: relative; width: 100%; max-width: 440px; max-height: 92dvh; overflow-y: auto; background: linear-gradient(180deg, #121722, #07090e); border: 1px solid var(--gold-d); border-radius: 22px; padding: 18px 16px; text-align: center; box-shadow: 0 0 0 1px rgba(212,175,55,.15), 0 30px 80px rgba(0,0,0,.8); }
+.rankings h2 { color: var(--champ); font-size: 22px; letter-spacing: .5px; margin-top: 4px; }
+.rankings .close { position: absolute; right: 12px; top: 10px; background: none; border: 0; color: var(--muted); font-size: 18px; cursor: pointer; }
+.you-have { background: #2a2310; border: 1px solid var(--gold); color: var(--champ); border-radius: 12px; padding: 8px; margin: 10px 0; }
+.rank-body { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.rank-axis { color: var(--gold); font-size: 11px; font-weight: 800; letter-spacing: 3px; }
+.rankings ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.rankings li { display: grid; grid-template-columns: 24px auto 1fr; gap: 8px; align-items: center; text-align: left; background: rgba(255,255,255,.03); border: 1px solid var(--line); border-radius: 12px; padding: 6px 8px; }
+.rankings li.mine { border-color: var(--gold); background: #2a2310; box-shadow: 0 0 14px rgba(212,175,55,.35); }
+.rankings .num { width: 22px; height: 22px; border-radius: 50%; background: var(--gold); color: #000; font-weight: 900; font-size: 12px; display: flex; align-items: center; justify-content: center; }
+.rank-cards { display: flex; gap: 2px; }
+.rank-cards .card { animation: none; }
+.rank-cards .card.dim { opacity: .3; }
+.rank-name b { color: var(--champ); font-size: 14px; display: block; }
+.rank-name small { font-size: 11px; }
+.my-hand { background: none; border: 1px solid var(--gold-d); border-radius: 12px; color: var(--text); padding: 6px 10px; cursor: pointer; text-align: center; }
+.my-hand b { color: var(--gold); }
+.my-hand span { color: var(--muted); font-size: 12px; }
+.landscape .my-hand { grid-column: 2; }
+@media (max-width: 380px) { .rank-cards .card.sm { width: 24px; height: 34px; font-size: 11px; } }
+
+/* Retrato: mesa mais compacta para não encostar nos lugares laterais */
+.portrait .board { transform: translate(-50%, -50%) scale(.8); }
+.portrait .pot { transform: translate(-50%, 30px); }
+.portrait .seat { width: 80px; }
+.portrait .plate { min-width: 80px; }
+.portrait .pinfo b { max-width: 50px; }

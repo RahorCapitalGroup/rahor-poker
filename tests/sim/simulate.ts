@@ -118,7 +118,7 @@ async function main() {
     const p = players.find((x: any) => x.nickname === b.name);
     b.id = p.id;
     await http(`/api/master/players/${p.id}/approve`, { body: {} });
-    await http("/api/master/chips", { body: { playerId: p.id, amount: 5000, reason: "Simulação" } });
+    await http("/api/master/chips", { body: { playerId: p.id, amount: 20000, reason: "Simulação" } });
     const login = await http("/api/auth/login", { body: { nickname: b.name, pin: "1234" } });
     if (login.status !== 200 || !login.cookie) throw new Error("login falhou");
     b.cookie = login.cookie;
@@ -183,7 +183,7 @@ async function main() {
       ok(`${b.name} saiu entre mãos`);
       const sit = b.view.seats.findIndex((s: any) => s === null);
       b.seat = sit;
-      b.ws!.send(JSON.stringify({ t: "sit", seat: sit, buyIn: 500 }));
+      b.ws!.send(JSON.stringify({ t: "sit", seat: sit, buyIn: 200 }));
       await waitFor(() => b.view?.you.seat === sit, 5000, "voltar a sentar");
       ok(`${b.name} voltou no lugar ${sit}`);
     }
@@ -234,8 +234,8 @@ async function main() {
   const audit = (await http("/api/master/audit")).data;
   const all = (await http("/api/master/players")).data.players.filter((p: any) => bots.some((b) => b.id === p.id));
   const total = all.reduce((a: number, p: any) => a + p.wallet + p.at_tables, 0);
-  if (total === N * 5000) ok(`Fichas conservadas: ${total} = ${N} × 5000`);
-  else fail(`Fichas não fecham: ${total} != ${N * 5000}`);
+  if (total === N * 20000) ok(`Fichas conservadas: ${total} = ${N} × 20000`);
+  else fail(`Fichas não fecham: ${total} != ${N * 20000}`);
   if (audit.ok && audit.internal === 0) ok("Auditoria do extrato: OK (movimentos internos somam 0)");
   else fail("Auditoria falhou: " + JSON.stringify(audit));
 

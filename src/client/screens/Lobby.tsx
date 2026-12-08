@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, fmt, fmtDate } from "../lib/api";
 import { Logo } from "../components/Card";
+import { HandRankings } from "../components/HandRankings";
 import { setPrefs, usePrefs } from "../lib/prefs";
 import { unlockAudio } from "../lib/sound";
 import type { Me } from "../App";
@@ -19,6 +20,7 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
   const [amount, setAmount] = useState(1000);
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
   const prefs = usePrefs();
 
   const load = useCallback(() => {
@@ -56,7 +58,9 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
       <div className="actions-row">
         <button className="btn gold" onClick={() => setAskOpen(true)}>Pedir fichas</button>
         <button className="btn" onClick={() => go("/historico")}>Histórico</button>
+        <button className="btn" onClick={() => setHelpOpen(true)}>Como jogar</button>
       </div>
+      {helpOpen && <HandRankings onClose={() => setHelpOpen(false)} />}
       {msg && <p className="ok" onClick={() => setMsg(null)}>{msg}</p>}
       {recharges.filter((r) => r.status === "pending").map((r) => (
         <p key={r.id} className="muted small">⏳ Pedido de {fmt(r.amount)} fichas aguardando o Master</p>
