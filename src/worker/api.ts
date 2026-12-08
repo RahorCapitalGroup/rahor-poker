@@ -341,7 +341,7 @@ async function requireMaster(req: Request, env: Env): Promise<string> {
 
 route("POST", "/api/master/login", async (req, env) => {
   const b = await body(req);
-  if (typeof b.password !== "string" || !checkMasterPassword(b.password, env)) {
+  if (typeof b.password !== "string" || !(await checkMasterPassword(b.password, env))) {
     await new Promise((r) => setTimeout(r, 800));
     throw new HttpError(401, "Senha incorreta");
   }
@@ -351,7 +351,7 @@ route("POST", "/api/master/login", async (req, env) => {
 
 route("GET", "/api/master/whoami", async (req, env) => {
   const a = await authorizeMaster(req, env);
-  return json({ ok: a.ok, who: a.ok ? a.who : null, mode: env.ACCESS_AUD ? "access" : env.MASTER_PASSWORD ? "password" : env.DEV_MODE === "1" ? "dev" : "none" });
+  return json({ ok: a.ok, who: a.ok ? a.who : null, mode: env.ACCESS_AUD ? "access" : env.MASTER_PASSWORD || env.MASTER_PASSWORD_SHA256 ? "password" : env.DEV_MODE === "1" ? "dev" : "none" });
 });
 
 route("GET", "/api/master/players", async (req, env) => {

@@ -12,6 +12,8 @@ export interface Env {
   MASTER_EMAILS?: string;
   /** Senha de contingência do painel enquanto o Access não estiver configurado. */
   MASTER_PASSWORD?: string;
+  /** Alternativa: SHA-256 (hex) da senha do Master, gravado em app_config na instalação. */
+  MASTER_PASSWORD_SHA256?: string;
   /** Passaporte Rahor: chave PÚBLICA (JWK, ECDSA P-256) que valida os bilhetes do poker. */
   PASSAPORTE_CHAVE_PUBLICA?: string;
   /** Origem do Passaporte (padrão https://rahorgroup.com). */

@@ -99,3 +99,13 @@ PRIV=chave-privada-de-teste.json node tests/sim/passaporte-flow.mjs   # login pe
 ## Fora da fase 1 (o motor já está preparado)
 
 IA generativa (dealer narrador, bots, resumo da noite, treinador), torneio Sit & Go e Omaha. O motor recebe o baralho e os lugares por parâmetro e não tem I/O, então bots e outras modalidades entram como novos módulos sem mexer nas regras atuais.
+
+## Publicar sem token (deploy automático pelo GitHub)
+
+O banco D1 de produção já está criado e migrado, e os segredos (`SESSION_SECRET`, `CPF_PEPPER` e o hash da senha do Master) ficam na tabela `app_config`. Um `wrangler secret` com o mesmo nome tem prioridade sobre ela.
+
+1. No painel do Cloudflare, abra **Workers e Pages → Criar → Importar um repositório** e escolha `RahorCapitalGroup/rahor-poker`.
+2. Preencha:
+   - **Comando de build:** `npm run build`
+   - **Comando de deploy:** `npm run deploy:ci`
+3. Salve. Cada push na `main` publica em `https://poker.rahorgroup.com`, e o domínio é criado sozinho.

@@ -63,7 +63,7 @@ export async function authorizeMaster(req: Request, env: Env): Promise<MasterAut
     if (allowed.length && !allowed.includes(email.toLowerCase())) return { ok: false, status: 403, error: "E-mail sem permissão de Master" };
     return { ok: true, who: email };
   }
-  if (env.MASTER_PASSWORD) {
+  if (env.MASTER_PASSWORD || env.MASTER_PASSWORD_SHA256) {
     const tok = cookie(req, "rp_master");
     if (tok && (await verifyToken<{ m: 1 }>(tok, env.SESSION_SECRET + ":master"))) return { ok: true, who: "master" };
     return { ok: false, status: 401, error: "Entre com a senha do Master" };
@@ -72,6 +72,12 @@ export async function authorizeMaster(req: Request, env: Env): Promise<MasterAut
   return { ok: false, status: 503, error: "Painel Master não configurado" };
 }
 
-export function checkMasterPassword(given: string, env: Env): boolean {
-  return !!env.MASTER_PASSWORD && !(env.ACCESS_AUD && env.ACCESS_TEAM_DOMAIN) && timingSafeEqual(given, env.MASTER_PASSWORD);
+export async function checkMasterPassword(given: string, env: Env): Promise<boolean> {
+  if (env.ACCESS_AUD && env.ACCESS_TEAM_DOMAIN) return false;
+  if (env.MASTER_PASSWORD) return timingSafeEqual(given, env.MASTER_PASSWORD);
+  if (env.MASTER_PASSWORD_SHA256) {
+    const h = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(given)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    return timingSafeEqual(h, env.MASTER_PASSWORD_SHA256.toLowerCase());
+  }
+  return false;
 }

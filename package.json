@@ -9,7 +9,8 @@
     "sim": "node --experimental-strip-types tests/sim/simulate.ts",
     "db:migrate:local": "wrangler d1 migrations apply rahor-poker --local",
     "db:migrate:remote": "wrangler d1 migrations apply rahor-poker --remote",
-    "deploy": "vite build && wrangler d1 migrations apply rahor-poker --remote && wrangler deploy"
+    "deploy": "vite build && wrangler d1 migrations apply rahor-poker --remote && wrangler deploy",
+    "deploy:ci": "wrangler d1 migrations apply rahor-poker --remote && wrangler deploy"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261207.1",
