@@ -1,10 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-  applyAction, autoAction, botDecide, buildPots, IllegalActionError, legalActions, nextButton, shuffledDeck, startHand,
+  applyAction, autoAction, botDecide, kickerDecisivo, buildPots, IllegalActionError, legalActions, nextButton, shuffledDeck, startHand,
   totalPot, type HandState, type PlayerAction,
 } from "../engine";
-import type { ClientMsg, ResultView, SeatView, ServerMsg, TableEvent, TableView } from "../shared/protocol";
-import { EMOJIS } from "../shared/protocol";
+import type { ChatMsg, ClientMsg, ResultView, SeatView, ServerMsg, TableEvent, TableView } from "../shared/protocol";
+import { EMOJIS, VOICE_MAX_CHARS, VOICE_MAX_MS } from "../shared/protocol";
 import type { Env } from "./env";
 import { randomId } from "./crypto";
 import { transfer } from "./ledger";
@@ -38,6 +38,8 @@ interface Seat {
   away: boolean;
   leaving: boolean;
   pendingTopup: number;
+  /** Fichas a devolver para a carteira entre mãos. */
+  pendingCashout?: number;
   timeBank: number;
   disconnectedAt: number | null;
 }
@@ -77,6 +79,9 @@ const handActive = (h: HandState | null): h is HandState => !!h && h.street !== 
 export class PokerTable extends DurableObject<Env> {
   private s: State = freshState();
   private lastChat = new Map<string, number>();
+  private lastVoice = new Map<string, number>();
+  /** Últimas mensagens (memória do objeto; some se a mesa dormir). */
+  private recentChat: ChatMsg[] = [];
   private flushing = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -218,8 +223,11 @@ export class PokerTable extends DurableObject<Env> {
       st.away = false;
       this.ctx.waitUntil(this.save());
     }
-    // Envia o estado inicial logo após aceitar.
-    setTimeout(() => this.broadcast(), 20);
+    // Envia o estado inicial (e o chat recente) logo após aceitar.
+    setTimeout(() => {
+      this.broadcast();
+      if (this.recentChat.length) this.send(server, { t: "chat_history", lines: this.recentChat });
+    }, 20);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -283,7 +291,18 @@ export class PokerTable extends DurableObject<Env> {
         if (msg.t === "emoji" && !EMOJIS.includes(msg.emoji)) throw new UserError("Emoji inválido");
         const text = msg.t === "emoji" ? msg.emoji : String(msg.text ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
         if (!text) return;
-        return this.broadcastRaw({ t: "chat", nickname: att.nickname, avatar: att.avatar, text, emoji: msg.t === "emoji", ts: now });
+        return this.pushChat({ id: randomId(), playerId: pid, nickname: att.nickname, avatar: att.avatar, text, emoji: msg.t === "emoji", ts: now });
+      }
+      case "voice": {
+        const now = Date.now();
+        if (now - (this.lastVoice.get(pid) ?? 0) < 4000) throw new UserError("Espere um pouco para mandar outro áudio");
+        const data = String(msg.data ?? "");
+        const ms = Math.round(Number(msg.ms));
+        if (!/^data:audio\/(webm|ogg|mp4|mpeg|aac|x-m4a)(;[a-z0-9=.,+\- ]+)?;base64,[A-Za-z0-9+/=]+$/i.test(data)) throw new UserError("Áudio inválido");
+        if (data.length > VOICE_MAX_CHARS) throw new UserError("Áudio grande demais (máx. 15 s)");
+        if (!Number.isFinite(ms) || ms <= 0 || ms > VOICE_MAX_MS + 1000) throw new UserError("Áudio de até 15 segundos");
+        this.lastVoice.set(pid, now);
+        return this.pushChat({ id: randomId(), playerId: pid, nickname: att.nickname, avatar: att.avatar, text: "🎤 Áudio", voice: data, voiceMs: ms, ts: now });
       }
       case "sit": {
         if (this.s.status === "closed") throw new UserError("Mesa encerrada");
@@ -331,6 +350,20 @@ export class PokerTable extends DurableObject<Env> {
         if (amount > room) throw new UserError(`Máximo na mesa: ${c.maxBuyIn}`);
         st.pendingTopup += amount;
         if (!handActive(this.s.hand)) await this.applyTopups();
+        await this.save();
+        return this.broadcast();
+      }
+      case "cashout": {
+        if (c.practice) throw new UserError("Mesa de treino não mexe na carteira.");
+        const i = this.mySeat(pid);
+        const st = this.s.seats[i]!;
+        const amount = msg.amount;
+        const max = this.liveStack(i) - (st.pendingCashout ?? 0);
+        if (!Number.isInteger(amount) || amount <= 0) throw new UserError("Valor inválido");
+        if (amount > max) throw new UserError(`Você tem ${Math.max(0, max)} fichas disponíveis na mesa.`);
+        st.pendingCashout = (st.pendingCashout ?? 0) + amount;
+        if (!handActive(this.s.hand)) await this.applyTopups();
+        else this.event({ k: "info", text: `${st.nickname} vai guardar ${amount} fichas na carteira ao fim da mão.` });
         await this.save();
         return this.broadcast();
       }
@@ -529,12 +562,23 @@ export class PokerTable extends DurableObject<Env> {
     const c = this.s.config!;
     this.s.turnEndsAt = this.s.bankEndsAt = this.s.turnStartedAt = null;
     const showdown = h.shown.length > 0;
+    const shownHands = h.results!.filter((x) => h.shown.includes(x.seat) && x.hand);
     const results: ResultView[] = h.players.map((p) => {
       const r = h.results!.find((x) => x.seat === p.seat)!;
       const shown = h.shown.includes(p.seat);
+      let why: string | undefined;
+      if (shown && r.hand && r.won > 0) {
+        const empatados = shownHands.filter((x) => x.hand!.score === r.hand!.score);
+        const abaixo = shownHands.filter((x) => x.hand!.score < r.hand!.score).sort((a, b) => b.hand!.score - a.hand!.score)[0];
+        if (empatados.length > 1) why = "empate: pote dividido";
+        else if (abaixo) {
+          const k = kickerDecisivo(r.hand, abaixo.hand!);
+          if (k) why = `venceu no kicker ${k}`;
+        }
+      }
       return {
         seat: p.seat, nickname: this.s.seats[p.seat]?.nickname ?? "?", won: r.won, net: p.stack - p.startStack,
-        handName: shown ? r.hand?.name : undefined, bestCards: shown ? r.hand?.cards : undefined,
+        handName: shown ? r.hand?.detail : undefined, bestCards: shown ? r.hand?.cards : undefined, why,
       };
     });
     // Devolve stacks aos lugares.
@@ -577,7 +621,8 @@ export class PokerTable extends DurableObject<Env> {
       const shown = h.shown.includes(p.seat);
       stmts.push({
         sql: "INSERT OR IGNORE INTO hand_players (hand_id, player_id, seat, cards, shown, net) VALUES (?,?,?,?,?,?)",
-        params: [handId, p.id, p.seat, JSON.stringify(shown ? p.hole : []), shown ? 1 : 0, p.stack - p.startStack],
+        // Guarda as cartas de todos; a API só mostra as próprias ou as mostradas no showdown.
+        params: [handId, p.id, p.seat, JSON.stringify(p.hole), shown ? 1 : 0, p.stack - p.startStack],
       });
     }
     this.s.outbox.push(stmts);
@@ -622,6 +667,15 @@ export class PokerTable extends DurableObject<Env> {
     if (!c) return;
     await this.flushOutbox();
     for (const st of this.s.seats) {
+      if (st && (st.pendingCashout ?? 0) > 0) {
+        const amount = Math.min(st.pendingCashout!, st.stack);
+        st.pendingCashout = 0;
+        if (amount > 0 && !c.practice) {
+          st.stack -= amount;
+          this.s.outbox.push(cashoutStmts(st.playerId, c, amount, `Fichas guardadas na carteira: ${c.name}`));
+          this.event({ k: "info", text: `${st.nickname} guardou ${amount} fichas na carteira.` });
+        }
+      }
       if (!st || st.pendingTopup <= 0) continue;
       const amount = st.pendingTopup;
       st.pendingTopup = 0;
@@ -641,6 +695,7 @@ export class PokerTable extends DurableObject<Env> {
         this.event({ k: "info", text: `${st.nickname}: saldo insuficiente para recarga.` });
       }
     }
+    await this.flushOutbox();
     this.queueNextHand(1500);
   }
 
@@ -704,6 +759,18 @@ export class PokerTable extends DurableObject<Env> {
     this.broadcastRaw({ t: "event", e });
   }
 
+  private pushChat(m: ChatMsg) {
+    this.recentChat.push(m);
+    if (this.recentChat.length > 50) this.recentChat.shift();
+    // Só os 3 áudios mais recentes ficam guardados; os antigos viram "áudio expirado".
+    let voices = 0;
+    for (let k = this.recentChat.length - 1; k >= 0; k--) {
+      const x = this.recentChat[k];
+      if (x.voice && ++voices > 3) this.recentChat[k] = { ...x, voice: undefined, text: "🎤 Áudio (expirado)" };
+    }
+    this.broadcastRaw({ t: "chat", ...m });
+  }
+
   private broadcastRaw(m: ServerMsg) {
     const data = JSON.stringify(m);
     for (const ws of this.ctx.getWebSockets()) {
@@ -741,7 +808,6 @@ export class PokerTable extends DurableObject<Env> {
       const hp = h?.players.find((p) => p.seat === i && p.id === st.playerId);
       const isMine = st.playerId === pid;
       const revealed = !!hp && showdownDone && h!.shown.includes(i);
-      const inHand = !!hp && !hp.folded && !showdownDone;
       return {
         seat: i,
         playerId: st.playerId,
@@ -755,7 +821,7 @@ export class PokerTable extends DurableObject<Env> {
         connected: this.connected(st.playerId),
         sittingOut: st.sitOut || st.away,
         leaving: st.leaving,
-        hasCards: !!hp && (inHand || revealed || (isMine && !hp.folded)),
+        hasCards: !!hp && (!showdownDone || revealed || isMine),
         cards: hp && (isMine || revealed) ? hp.hole.slice() : null,
         timeBank: st.timeBank,
       };
@@ -783,7 +849,11 @@ export class PokerTable extends DurableObject<Env> {
       turnEndsAt: handActive(h) ? this.s.turnEndsAt : null,
       bankEndsAt: handActive(h) ? this.s.bankEndsAt : null,
       lastResults: this.s.lastResults,
-      you: { playerId: pid, seat: mySeat, legal, pendingTopup: mySeat !== null ? this.s.seats[mySeat]!.pendingTopup : 0 },
+      you: {
+        playerId: pid, seat: mySeat, legal,
+        pendingTopup: mySeat !== null ? this.s.seats[mySeat]!.pendingTopup : 0,
+        pendingCashout: mySeat !== null ? this.s.seats[mySeat]!.pendingCashout ?? 0 : 0,
+      },
       serverTime: Date.now(),
     };
   }
@@ -800,10 +870,10 @@ function ledgerInsert(e: { txId: string; playerId: string; account: string; delt
   };
 }
 
-function cashoutStmts(playerId: string, c: Config, amount: number): Stmt[] {
+function cashoutStmts(playerId: string, c: Config, amount: number, reason = `Saída da mesa: ${c.name}`): Stmt[] {
   const txId = randomId();
   const at = Date.now();
-  const base = { txId, playerId, kind: "cashout", ref: c.id, reason: `Saída da mesa: ${c.name}`, by: "dealer", at };
+  const base = { txId, playerId, kind: "cashout", ref: c.id, reason, by: "dealer", at };
   return [
     ledgerInsert({ ...base, account: `table:${c.id}`, delta: -amount }),
     ledgerInsert({ ...base, account: "wallet", delta: amount }),

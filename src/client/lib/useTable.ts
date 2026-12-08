@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ClientMsg, ServerMsg, TableEvent, TableView } from "../../shared/protocol";
+import type { ChatMsg, ClientMsg, ServerMsg, TableEvent, TableView } from "../../shared/protocol";
 
-export interface ChatLine { nickname: string; avatar: string; text: string; emoji?: boolean; ts: number }
+export type ChatLine = ChatMsg;
 
 export function useTable(tableId: string, onEvent: (e: TableEvent) => void) {
   const [view, setView] = useState<TableView | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [chat, setChat] = useState<ChatLine[]>([]);
+  const [chat, setChat] = useState<(ChatLine & { old?: boolean })[]>([]);
   const [fatal, setFatal] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const offsetRef = useRef(0);
@@ -35,7 +35,17 @@ export function useTable(tableId: string, onEvent: (e: TableEvent) => void) {
           offsetRef.current = m.view.serverTime - Date.now();
           setView(m.view);
         } else if (m.t === "event") onEventRef.current(m.e);
-        else if (m.t === "chat") setChat((c) => [...c.slice(-60), m]);
+        else if (m.t === "chat") {
+          const { t: _t, ...line } = m;
+          setChat((c) => (c.some((x) => x.id === line.id) ? c : [...c.slice(-60), line]));
+        } else if (m.t === "chat_history") {
+          // Ao (re)conectar: junta o histórico do servidor sem repetir e sem tocar áudios antigos.
+          setChat((c) => {
+            const seen = new Set(c.map((x) => x.id));
+            const old = m.lines.filter((x) => !seen.has(x.id)).map((x) => ({ ...x, old: true }));
+            return [...old, ...c].sort((a, b) => a.ts - b.ts).slice(-60);
+          });
+        }
         else if (m.t === "error") {
           setError(m.message);
           setTimeout(() => setError(null), 3500);

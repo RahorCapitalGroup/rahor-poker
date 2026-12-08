@@ -192,6 +192,42 @@ async function main() {
   }
   ok(`${bots[2].view.handNo} mãos jogadas`);
 
+  // 4b. Chat (com quem mandou), áudio e histórico do chat ao reconectar
+  {
+    const [a, b] = [bots[0], bots[1]];
+    const got = () => b.msgs.filter((m) => m.raw.includes('"t":"chat"')).map((m) => JSON.parse(m.raw));
+    a.ws!.send(JSON.stringify({ t: "chat", text: "oi mesa" }));
+    await waitFor(() => got().some((m) => m.text === "oi mesa" && m.playerId === a.id && m.id), 5000, "chat com playerId");
+    const tiny = "data:audio/webm;codecs=opus;base64," + Buffer.from("x".repeat(300)).toString("base64");
+    await new Promise((r) => setTimeout(r, 900));
+    a.ws!.send(JSON.stringify({ t: "voice", data: tiny, ms: 1200 }));
+    await waitFor(() => got().some((m) => m.voice === tiny && m.playerId === a.id), 5000, "áudio no chat");
+    a.ws!.send(JSON.stringify({ t: "voice", data: "data:text/html;base64,PHNjcmlwdD4=", ms: 1000 }));
+    await waitFor(() => a.msgs.some((m) => m.raw.includes('"t":"error"') && m.raw.includes("udio")), 5000, "áudio inválido recusado");
+    ok("Chat com remetente, áudio entregue e áudio inválido recusado");
+  }
+
+  // 4c. Guardar fichas na carteira sem sair da mesa
+  {
+    const b = bots[3];
+    b.paused = false;
+    const before = (await http("/api/me", { cookie: b.cookie })).data.balance;
+    await waitFor(() => (b.view?.seats[b.view.you.seat]?.stack ?? 0) > 1 && !b.view.you.pendingCashout, 60000, "ter fichas");
+    const stack0 = b.view.seats[b.view.you.seat].stack;
+    const amount = Math.floor(stack0 / 2) || 1;
+    b.ws!.send(JSON.stringify({ t: "cashout", amount: stack0 + 999999 }));
+    await waitFor(() => b.msgs.some((m) => m.raw.includes("disponíveis na mesa")), 5000, "cashout acima do saldo recusado");
+    b.ws!.send(JSON.stringify({ t: "cashout", amount }));
+    let after = before;
+    for (let t = 0; t < 240 && after - before < amount; t++) {
+      await new Promise((r) => setTimeout(r, 500));
+      after = (await http("/api/me", { cookie: b.cookie })).data.balance;
+    }
+    if (b.view.you.seat === null) fail("cashout parcial tirou o jogador da mesa");
+    if (after - before >= amount) ok(`${b.name} guardou ${amount} fichas na carteira (${before} → ${after}) e continua sentado`);
+    else fail(`cashout parcial não chegou na carteira: ${before} → ${after} (esperado +${amount})`);
+  }
+
   // 5. Todos saem
   for (const b of bots) b.paused = true;
   // deixa a mão atual terminar por tempo/auto

@@ -247,7 +247,8 @@ route("POST", "/api/idade", async (req, env) => {
 
 route("GET", "/api/me", async (req, env) => {
   const p = await requirePlayer(req, env);
-  return json({ id: p.id, nickname: p.nickname, avatar: p.avatar, master: !!p.master, balance: await balance(env.DB, p.id, "wallet") });
+  const naMesa = await env.DB.prepare("SELECT COALESCE(SUM(delta),0) AS s FROM ledger WHERE player_id=? AND account LIKE 'table:%'").bind(p.id).first<{ s: number }>();
+  return json({ id: p.id, nickname: p.nickname, avatar: p.avatar, master: !!p.master, balance: await balance(env.DB, p.id, "wallet"), atTables: naMesa?.s ?? 0 });
 });
 
 route("GET", "/api/me/ledger", async (req, env) => {
@@ -305,11 +306,12 @@ route("GET", "/api/hands", async (req, env) => {
   const rows = table
     ? await env.DB.prepare(
         `SELECT h.id, h.table_id, h.hand_no, h.ended_at, h.pot, h.board, t.name AS table_name,
-           (SELECT net FROM hand_players hp WHERE hp.hand_id=h.id AND hp.player_id=?) AS my_net
-         FROM hands h LEFT JOIN poker_tables t ON t.id=h.table_id WHERE h.table_id=? ORDER BY h.ended_at DESC LIMIT 100`,
+           (SELECT net FROM hand_players hp WHERE hp.hand_id=h.id AND hp.player_id=?1) AS my_net,
+           (SELECT cards FROM hand_players hp WHERE hp.hand_id=h.id AND hp.player_id=?1) AS my_cards
+         FROM hands h LEFT JOIN poker_tables t ON t.id=h.table_id WHERE h.table_id=?2 ORDER BY h.ended_at DESC LIMIT 50`,
       ).bind(p.id, table).all()
     : await env.DB.prepare(
-        `SELECT h.id, h.table_id, h.hand_no, h.ended_at, h.pot, h.board, t.name AS table_name, hp.net AS my_net
+        `SELECT h.id, h.table_id, h.hand_no, h.ended_at, h.pot, h.board, t.name AS table_name, hp.net AS my_net, hp.cards AS my_cards
          FROM hand_players hp JOIN hands h ON h.id=hp.hand_id LEFT JOIN poker_tables t ON t.id=h.table_id
          WHERE hp.player_id=? ORDER BY h.ended_at DESC LIMIT 100`,
       ).bind(p.id).all();
@@ -372,7 +374,7 @@ route("GET", "/api/master/players", async (req, env) => {
        p.cpf_final, p.nome_completo, p.nascimento,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account='wallet'),0) AS wallet,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account LIKE 'table:%'),0) AS at_tables
-     FROM players p ORDER BY p.status='pending' DESC, p.nickname`,
+     FROM players p ORDER BY p.created_at, p.id`, // ordem fixa: aprovar não muda a posição dos cards
   ).all();
   return json({ players: rows.results });
 });
@@ -442,10 +444,13 @@ route("POST", "/api/master/chips", async (req, env) => {
   const amount = int(b.amount, "Valor", -10_000_000, 10_000_000);
   if (amount === 0) throw new HttpError(400, "Valor inválido");
   const reason = str(b.reason ?? (amount > 0 ? "Fichas do Master" : "Retirada do Master"), "Motivo", 1, 140);
-  const p = await env.DB.prepare("SELECT id FROM players WHERE id=?").bind(playerId).first();
+  const p = await env.DB.prepare("SELECT id, nickname, status FROM players WHERE id=?").bind(playerId).first<{ id: string; nickname: string; status: string }>();
   if (!p) throw new HttpError(404, "Jogador não encontrado");
+  // O painel manda o apelido que a pessoa confirmou: se não bater, nada é lançado.
+  if (b.nickname !== undefined && b.nickname !== p.nickname) throw new HttpError(409, "O jogador mudou na tela. Recarregue e confira antes de lançar.");
+  if (p.status !== "active") throw new HttpError(400, "Aprove o jogador antes de dar fichas");
   if (!(await grant(env.DB, playerId, amount, reason, who))) throw new HttpError(400, "Saldo da carteira insuficiente para retirar");
-  return json({ ok: true, balance: await balance(env.DB, playerId, "wallet") });
+  return json({ ok: true, nickname: p.nickname, balance: await balance(env.DB, playerId, "wallet") });
 });
 
 route("GET", "/api/master/ledger", async (req, env) => {

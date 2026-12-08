@@ -14,7 +14,7 @@ export function PlayingCard({ card, size = "md", hidden = false, highlight = fal
   const { fourColor } = usePrefs();
   const style = { animationDelay: `${delay}ms` };
   if (hidden || !card) {
-    return <div className={`card back ${size}`} style={style} aria-label="carta fechada"><span>R</span></div>;
+    return <div className={`card back ${size} ${dim ? "dim" : ""}`} style={style} aria-label="carta fechada"><span>R</span></div>;
   }
   const r = card[0];
   const s = card[1];

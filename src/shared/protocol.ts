@@ -31,6 +31,8 @@ export interface ResultView {
   net: number;
   handName?: string;
   bestCards?: string[];
+  /** Explicação curta: "venceu no kicker Rei", "empate: pote dividido". */
+  why?: string;
 }
 
 export interface TableView {
@@ -65,6 +67,7 @@ export interface TableView {
     seat: number | null;
     legal: LegalActions | null;
     pendingTopup: number;
+    pendingCashout: number;
   };
   serverTime: number;
 }
@@ -76,16 +79,36 @@ export type TableEvent =
   | { k: "results"; results: ResultView[]; showdown: boolean }
   | { k: "info"; text: string };
 
+/** Mensagem de chat. `voice` é um áudio curto em data URL (some do histórico depois de um tempo). */
+export interface ChatMsg {
+  id: string;
+  playerId: string;
+  nickname: string;
+  avatar: string;
+  text: string;
+  emoji?: boolean;
+  voice?: string;
+  voiceMs?: number;
+  ts: number;
+}
+
+/** Limites do áudio no chat. */
+export const VOICE_MAX_MS = 15_000;
+export const VOICE_MAX_CHARS = 400_000;
+
 export type ServerMsg =
   | { t: "state"; view: TableView }
   | { t: "event"; e: TableEvent }
-  | { t: "chat"; nickname: string; avatar: string; text: string; emoji?: boolean; ts: number }
+  | ({ t: "chat" } & ChatMsg)
+  | { t: "chat_history"; lines: ChatMsg[] }
   | { t: "error"; message: string }
   | { t: "pong" };
 
 export type ClientMsg =
   | { t: "sit"; seat: number; buyIn: number }
   | { t: "topup"; amount: number }
+  | { t: "cashout"; amount: number }
+  | { t: "voice"; data: string; ms: number }
   | { t: "leave" }
   | { t: "sitout"; value: boolean }
   | { t: "bot"; op: "add" | "remove" }

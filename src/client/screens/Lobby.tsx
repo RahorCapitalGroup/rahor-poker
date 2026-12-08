@@ -52,7 +52,7 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
     <div className="screen lobby">
       <header className="topbar">
         <div className="who"><Logo size={36} /><div><b>{me.avatar} {me.nickname}</b><small>Rahor Poker</small></div></div>
-        <div className="balance" title="Saldo da carteira"><small>Carteira</small><b>{fmt(me.balance)}</b></div>
+        <div className="balance" title="Saldo da carteira"><small>Carteira</small><b>{fmt(me.balance)}</b>{me.atTables ? <small>+ {fmt(me.atTables)} na mesa</small> : null}</div>
       </header>
 
       <div className="actions-row">
