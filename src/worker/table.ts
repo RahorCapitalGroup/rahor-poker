@@ -5,6 +5,8 @@ import {
 } from "../engine";
 import type { ChatMsg, ClientMsg, ResultView, SeatView, ServerMsg, TableEvent, TableView } from "../shared/protocol";
 import { EMOJIS, VOICE_MAX_CHARS, VOICE_MAX_MS } from "../shared/protocol";
+import type { TournamentView } from "../shared/protocol";
+import { blindsAt, splitPrize } from "../engine/tournament";
 import type { Env } from "./env";
 import { randomId } from "./crypto";
 import { transfer } from "./ledger";
@@ -21,6 +23,8 @@ interface Config {
   maxBuyIn: number;
   /** Mesa de treino: fichas de brincadeira, nada vai para o extrato nem para o histórico. */
   practice?: boolean;
+  /** Torneio: inscrição em fichas da carteira, fichas próprias do torneio e prêmio dividido no fim. */
+  tournament?: TourConfig | null;
   /** Bots que sentam ao abrir a mesa de treino. */
   bots?: number;
   /** Treino: completa a mesa com bots (deixando um lugar livre para quem chegar). */
@@ -35,6 +39,8 @@ const BOT_NAMES = ["Bot Ás", "Bot Rei", "Bot Dama", "Bot Valete", "Bot Coringa"
 const isBot = (pid: string) => pid.startsWith("bot:");
 /** Conta no extrato que banca os bots nas mesas valendo (abastecida pelo Master). */
 export const BOT_BANK = "bots";
+/** Conta da banca do Rahor Poker (parte da casa nos torneios, fichas fictícias). */
+export const HOUSE = "rahor";
 const ledgerId = (pid: string) => (isBot(pid) ? BOT_BANK : pid);
 
 interface Seat {
@@ -51,6 +57,29 @@ interface Seat {
   pendingCashout?: number;
   timeBank: number;
   disconnectedAt: number | null;
+}
+
+interface TourConfig {
+  buyIn: number;
+  startingStack: number;
+  levelMinutes: number;
+  baseSmall: number;
+  baseBig: number;
+  /** Percentuais de 1º, 2º, 3º… (o resto é da banca). */
+  pcts: number[];
+}
+
+interface TourState {
+  status: "registering" | "running" | "finished" | "cancelled";
+  level: number;
+  levelEndsAt: number | null;
+  startedAt: number | null;
+  entrants: { pid: string; nickname: string; avatar: string }[];
+  /** Eliminados e, no fim, os premiados (place 1 = campeão). */
+  places: { pid: string; nickname: string; place: number; prize: number }[];
+  prizes: number[];
+  house: number;
+  settled: boolean;
 }
 
 interface Att { pid: string; nickname: string; avatar: string; master?: boolean }
@@ -72,6 +101,7 @@ interface State {
   /** Showdown em câmera lenta: cartas já viradas, mesa abrindo carta a carta. */
   reveal?: { board: number; at: number } | null;
   lastResults: ResultView[] | null;
+  tour?: TourState | null;
   outbox: Stmt[][];
   outboxRetryAt: number | null;
 }
@@ -134,6 +164,12 @@ export class PokerTable extends DurableObject<Env> {
         if (!c) {
           this.s.config = data as unknown as Config;
           this.s.seats = Array.from({ length: this.s.config.maxSeats }, () => null);
+          if (this.s.config.tournament) {
+            const t = this.s.config.tournament;
+            this.s.config.smallBlind = t.baseSmall;
+            this.s.config.bigBlind = t.baseBig;
+            this.s.tour = { status: "registering", level: 0, levelEndsAt: null, startedAt: null, entrants: [], places: [], prizes: [], house: 0, settled: false };
+          }
           if (this.s.config.practice) for (let i = 0; i < (this.s.config.bots ?? 0); i++) this.addBot();
           await this.fillWithBots();
           await this.save();
@@ -145,10 +181,16 @@ export class PokerTable extends DurableObject<Env> {
           handNo: this.s.handNo,
           liveStatus: this.s.status,
           players: this.s.seats.filter(Boolean).map((x) => x!.nickname),
+          tour: this.s.tour ? { status: this.s.tour.status, entrants: this.s.tour.entrants.length } : null,
         });
       case "stacks": {
         // Fichas por jogador como o extrato deve refletir (início da mão em andamento).
         const stacks: Record<string, number> = {};
+        if (c?.tournament) {
+          // Torneio: no extrato a mesa guarda a inscrição de cada um até a premiação.
+          if (this.s.tour && !this.s.tour.settled) for (const e of this.s.tour.entrants) stacks[e.pid] = c.tournament.buyIn;
+          return ok({ stacks, pendingWrites: this.s.outbox.length });
+        }
         this.s.seats.forEach((st, i) => {
           if (!st || c?.practice) return;
           const hp = handActive(this.s.hand) ? this.s.hand.players.find((p) => p.seat === i && p.id === st.playerId) : undefined;
@@ -184,14 +226,26 @@ export class PokerTable extends DurableObject<Env> {
         this.broadcast();
         return ok();
       case "close":
+        if (c?.tournament && this.s.tour && !this.s.tour.settled) this.cancelTournament();
         this.s.status = "closed";
         this.event({ k: "info", text: c?.practice ? "Mesa de treino encerrada." : "Mesa encerrada pelo Master Supreme. As fichas voltam para a carteira." });
         if (!this.busy()) await this.betweenHands();
         await this.save();
         this.broadcast();
         return ok();
+      case "tour_start": {
+        try {
+          await this.startTournament();
+        } catch (e) {
+          return err(e instanceof Error ? e.message : "Erro");
+        }
+        await this.save();
+        this.broadcast();
+        return ok();
+      }
       case "topup": {
         const pid = data.playerId as string;
+        if (c?.tournament) return ok({ queued: 0 });
         const amount = Number(data.amount);
         const i = this.seatOf(pid);
         if (i === null || !c) return ok({ queued: 0 });
@@ -326,6 +380,7 @@ export class PokerTable extends DurableObject<Env> {
         const seat = msg.seat;
         if (!Number.isInteger(seat) || seat < 0 || seat >= c.maxSeats) throw new UserError("Lugar inválido");
         if (this.s.seats[seat]) throw new UserError("Lugar ocupado");
+        if (c.tournament) return this.registerTournament(att, seat);
         const buyIn = msg.buyIn;
         if (!Number.isInteger(buyIn) || buyIn < c.minBuyIn || buyIn > c.maxBuyIn)
           throw new UserError(`Buy-in entre ${c.minBuyIn} e ${c.maxBuyIn}`);
@@ -358,6 +413,7 @@ export class PokerTable extends DurableObject<Env> {
         return this.broadcast();
       }
       case "topup": {
+        if (c.tournament) throw new UserError("No torneio não há recarga: cada um joga com as fichas da inscrição.");
         const i = this.mySeat(pid);
         const st = this.s.seats[i]!;
         const amount = msg.amount;
@@ -370,6 +426,7 @@ export class PokerTable extends DurableObject<Env> {
         return this.broadcast();
       }
       case "cashout": {
+        if (c.tournament) throw new UserError("No torneio as fichas não voltam para a carteira: o prêmio sai no fim.");
         if (c.practice) throw new UserError("Mesa de treino não mexe na carteira.");
         const i = this.mySeat(pid);
         const st = this.s.seats[i]!;
@@ -383,8 +440,34 @@ export class PokerTable extends DurableObject<Env> {
         await this.save();
         return this.broadcast();
       }
+      case "tour_start": {
+        if (!att.master) throw new UserError("Só o Master Supreme inicia o torneio");
+        await this.startTournament();
+        await this.save();
+        return this.broadcast();
+      }
       case "leave": {
         const i = this.mySeat(pid);
+        if (c.tournament && this.s.tour) {
+          const t = this.s.tour;
+          if (t.status === "registering") {
+            // Desistiu antes de começar: devolve a inscrição.
+            this.s.outbox.push(cashoutStmts(pid, c, c.tournament.buyIn, `Inscrição devolvida: ${c.name}`));
+            t.entrants = t.entrants.filter((e) => e.pid !== pid);
+            this.s.seats[i] = null;
+            this.event({ k: "info", text: `${att.nickname} cancelou a inscrição (${c.tournament.buyIn} devolvidas).` });
+            await this.flushOutbox();
+          } else if (t.status === "running") {
+            // Torneio rolando: continua no torneio ausente (passa/desiste sozinho) até ser eliminado.
+            this.s.seats[i]!.sitOut = true;
+            this.event({ k: "info", text: `${att.nickname} ficou ausente: segue no torneio passando ou desistindo automaticamente.` });
+            this.runAutoTurns();
+          } else {
+            this.s.seats[i] = null;
+          }
+          await this.save();
+          return this.broadcast();
+        }
         this.s.seats[i]!.leaving = true;
         this.runAutoTurns();
         if (!this.busy()) await this.betweenHands();
@@ -403,7 +486,8 @@ export class PokerTable extends DurableObject<Env> {
           return this.broadcast();
         }
         if (msg.op === "add") {
-          await this.seatBot(true);
+          if (c.tournament) throw new UserError("Bots não jogam torneio");
+          await this.seatBot(true, typeof msg.seat === "number" ? msg.seat : undefined);
           this.queueNextHand(1500);
         } else {
           let i = -1;
@@ -461,6 +545,7 @@ export class PokerTable extends DurableObject<Env> {
   private canManageBots(att: Att): boolean {
     const c = this.s.config;
     if (!c) return false;
+    if (c.tournament) return false;
     if (c.practice) return this.seatOf(att.pid) !== null || !!att.master || c.ownerId === att.pid;
     return !!c.allowBots && (!!att.master || (!!c.ownerId && c.ownerId === att.pid));
   }
@@ -472,13 +557,17 @@ export class PokerTable extends DurableObject<Env> {
   }
 
   /** Senta um bot. Na mesa valendo, as fichas saem da Banca dos bots pelo extrato. */
-  private async seatBot(strict: boolean): Promise<boolean> {
+  private async seatBot(strict: boolean, at?: number): Promise<boolean> {
     const c = this.s.config!;
+    if (at !== undefined && (at < 0 || at >= this.s.seats.length || this.s.seats[at])) {
+      if (strict) throw new UserError("Esse lugar não está livre");
+      return false;
+    }
     if (!this.s.seats.some((x) => !x)) {
       if (strict) throw new UserError("Mesa cheia");
       return false;
     }
-    if (c.practice) return this.addBot();
+    if (c.practice) return this.addBot(undefined, at);
     if (!c.allowBots) return false;
     const amount = this.botBuyIn();
     await this.flushOutbox();
@@ -490,13 +579,13 @@ export class PokerTable extends DurableObject<Env> {
       if (strict) throw new UserError(`A Banca dos bots não tem ${amount} fichas. O Master pode abastecer no painel.`);
       return false;
     }
-    return this.addBot(amount);
+    return this.addBot(amount, at);
   }
 
-  private addBot(stack?: number): boolean {
+  private addBot(stack?: number, at?: number): boolean {
     const c = this.s.config!;
-    let free = -1;
-    for (let i = this.s.seats.length - 1; i >= 0; i--) if (!this.s.seats[i]) { free = i; break; }
+    let free = at !== undefined && !this.s.seats[at] ? at : -1;
+    if (free < 0) for (let i = this.s.seats.length - 1; i >= 0; i--) if (!this.s.seats[i]) { free = i; break; }
     if (free < 0) return false;
     const used = new Set(this.s.seats.filter(Boolean).map((x) => x!.nickname));
     const name = BOT_NAMES.find((n) => !used.has(n)) ?? `Bot ${free + 1}`;
@@ -567,6 +656,167 @@ export class PokerTable extends DurableObject<Env> {
     else this.startTurn();
   }
 
+  // ---------- Torneio ----------
+
+  private async registerTournament(att: Att, seat: number) {
+    const c = this.s.config!;
+    const t = this.s.tour!;
+    const tc = c.tournament!;
+    if (t.status !== "registering") throw new UserError("Inscrições encerradas: o torneio já começou");
+    if (isBot(att.pid)) throw new UserError("Bots não jogam torneio");
+    const st: Seat = {
+      playerId: att.pid, nickname: att.nickname, avatar: att.avatar, stack: 0, sitOut: false, away: false,
+      leaving: false, pendingTopup: 0, timeBank: c.timeBankSeconds, disconnectedAt: null,
+    };
+    this.s.seats[seat] = st;
+    await this.flushOutbox();
+    const ok = await transfer(this.env.DB, {
+      playerId: att.pid, from: "wallet", to: `table:${c.id}`, amount: tc.buyIn, kind: "buyin", ref: c.id,
+      reason: `Inscrição no torneio: ${c.name}`, by: att.pid,
+    });
+    if (!ok) {
+      this.s.seats[seat] = null;
+      throw new UserError(`Inscrição de ${tc.buyIn} e a carteira não tem esse saldo.`);
+    }
+    st.stack = tc.startingStack;
+    t.entrants.push({ pid: att.pid, nickname: att.nickname, avatar: att.avatar });
+    this.recalcPrizes();
+    this.event({ k: "info", text: `${att.nickname} entrou no torneio (${t.entrants.length} inscritos).` });
+    // Mesa cheia: começa sozinho.
+    if (this.s.seats.every(Boolean)) await this.startTournament();
+    await this.save();
+    return this.broadcast();
+  }
+
+  private recalcPrizes() {
+    const c = this.s.config!;
+    const t = this.s.tour!;
+    const r = splitPrize(c.tournament!.buyIn, t.entrants.length, c.tournament!.pcts);
+    t.prizes = r.prizes;
+    t.house = r.house;
+  }
+
+  private async startTournament() {
+    const c = this.s.config!;
+    const t = this.s.tour;
+    if (!c.tournament || !t) throw new UserError("Esta mesa não é de torneio");
+    if (t.status !== "registering") throw new UserError("O torneio já começou");
+    if (t.entrants.length < 2) throw new UserError("Precisa de pelo menos 2 inscritos");
+    t.status = "running";
+    t.startedAt = Date.now();
+    t.level = 0;
+    t.levelEndsAt = Date.now() + c.tournament.levelMinutes * 60_000;
+    this.recalcPrizes();
+    const b = blindsAt(0, c.tournament.baseSmall, c.tournament.baseBig);
+    c.smallBlind = b.smallBlind;
+    c.bigBlind = b.bigBlind;
+    this.event({ k: "info", text: `🏆 Torneio começou! ${t.entrants.length} jogadores, prêmio total ${t.prizes.reduce((a, x) => a + x, 0)}. Blinds ${b.smallBlind}/${b.bigBlind}.` });
+    this.queueNextHand(3000);
+  }
+
+  /** Entre mãos no torneio: elimina quem zerou, sobe blinds e vê se acabou. */
+  private async tournamentBetweenHands() {
+    const c = this.s.config!;
+    const t = this.s.tour!;
+    if (t.status !== "running") return;
+    const busted = this.s.seats
+      .map((st, i) => ({ st, i }))
+      .filter((x) => x.st && x.st.stack <= 0);
+    if (busted.length) {
+      const alive = this.s.seats.filter((x) => x && x.stack > 0).length;
+      // Quem começou a mão com mais fichas fica na frente.
+      const start = (pid: string) => this.s.hand?.players.find((p) => p.id === pid)?.startStack ?? 0;
+      busted.sort((a, b) => start(b.st!.playerId) - start(a.st!.playerId));
+      busted.forEach((x, k) => {
+        const place = alive + k + 1;
+        t.places.push({ pid: x.st!.playerId, nickname: x.st!.nickname, place, prize: t.prizes[place - 1] ?? 0 });
+        this.event({ k: "info", text: `💥 ${x.st!.nickname} foi eliminado em ${place}º lugar.` });
+        this.s.seats[x.i] = null;
+      });
+    }
+    const left = this.s.seats.filter((x) => x && x.stack > 0);
+    if (left.length <= 1) return this.finishTournament();
+    if (t.levelEndsAt && Date.now() >= t.levelEndsAt) {
+      t.level += 1;
+      t.levelEndsAt = Date.now() + c.tournament!.levelMinutes * 60_000;
+      const b = blindsAt(t.level, c.tournament!.baseSmall, c.tournament!.baseBig);
+      c.smallBlind = b.smallBlind;
+      c.bigBlind = b.bigBlind;
+      this.event({ k: "info", text: `⏫ Nível ${t.level + 1}: blinds ${b.smallBlind}/${b.bigBlind}.` });
+    }
+  }
+
+  private async finishTournament() {
+    const c = this.s.config!;
+    const t = this.s.tour!;
+    const champ = this.s.seats.find((x) => x && x.stack > 0);
+    if (champ) t.places.push({ pid: champ.playerId, nickname: champ.nickname, place: 1, prize: t.prizes[0] ?? 0 });
+    t.places.sort((a, b) => a.place - b.place);
+    t.status = "finished";
+    t.levelEndsAt = null;
+    this.s.nextHandAt = null;
+    this.settleTournament();
+    await this.flushOutbox();
+    this.event({
+      k: "tournament_end",
+      places: t.places.map((p) => ({ place: p.place, nickname: p.nickname, prize: p.prize, playerId: p.pid })),
+      pool: c.tournament!.buyIn * t.entrants.length,
+      house: t.house,
+    });
+    for (const st of this.s.seats) if (st) st.stack = 0;
+  }
+
+  /** Premiação no extrato: cada inscrito fecha a mesa com (prêmio − inscrição); a banca recebe a parte dela. */
+  private settleTournament() {
+    const c = this.s.config!;
+    const t = this.s.tour!;
+    if (t.settled) return;
+    const txId = `${c.id}-torneio`;
+    const at = Date.now();
+    const stmts: Stmt[] = [];
+    const prizeOf = (pid: string) => t.places.find((p) => p.pid === pid)?.prize ?? 0;
+    for (const e of t.entrants) {
+      const net = prizeOf(e.pid) - c.tournament!.buyIn;
+      if (net !== 0) {
+        stmts.push(ledgerInsert({ txId, playerId: e.pid, account: `table:${c.id}`, delta: net, kind: "hand", ref: c.id, reason: `Torneio ${c.name}: ${t.places.find((p) => p.pid === e.pid)?.place ?? "?"}º lugar`, by: "dealer", at }));
+      }
+    }
+    if (t.house > 0) {
+      stmts.push(ledgerInsert({ txId, playerId: HOUSE, account: `table:${c.id}`, delta: t.house, kind: "hand", ref: c.id, reason: `Torneio ${c.name}: parte da banca`, by: "dealer", at }));
+    }
+    this.s.outbox.push(stmts);
+    for (const p of t.places) {
+      if (p.prize > 0) this.s.outbox.push(cashoutStmts(p.pid, c, p.prize, `Prêmio do torneio ${c.name}: ${p.place}º lugar`));
+    }
+    if (t.house > 0) this.s.outbox.push(cashoutStmts(HOUSE, c, t.house, `Banca: torneio ${c.name}`));
+    t.settled = true;
+  }
+
+  /** Mesa fechada antes do fim: todo mundo recebe a inscrição de volta. */
+  private cancelTournament() {
+    const c = this.s.config!;
+    const t = this.s.tour!;
+    for (const e of t.entrants) this.s.outbox.push(cashoutStmts(e.pid, c, c.tournament!.buyIn, `Torneio cancelado: ${c.name}`));
+    t.status = "cancelled";
+    t.settled = true;
+    for (let i = 0; i < this.s.seats.length; i++) if (this.s.seats[i]) this.s.seats[i]!.stack = 0;
+    this.event({ k: "info", text: "Torneio cancelado: as inscrições voltaram para as carteiras." });
+  }
+
+  private tourView(): TournamentView | null {
+    const c = this.s.config!;
+    const t = this.s.tour;
+    if (!c.tournament || !t) return null;
+    return {
+      status: t.status, level: t.level + 1, levelEndsAt: t.levelEndsAt, buyIn: c.tournament.buyIn,
+      startingStack: c.tournament.startingStack, pcts: c.tournament.pcts, entrants: t.entrants.length,
+      remaining: this.s.seats.filter((x) => x && x.stack > 0).length, prizes: t.prizes, house: t.house,
+      pool: c.tournament.buyIn * t.entrants.length,
+      places: t.places.map((p) => ({ place: p.place, nickname: p.nickname, prize: p.prize, playerId: p.pid })),
+      next: blindsAt(t.level + 1, c.tournament.baseSmall, c.tournament.baseBig),
+    };
+  }
+
   /** Mão em andamento ou showdown ainda sendo revelado. */
   private busy(): boolean {
     return handActive(this.s.hand) || !!this.s.reveal;
@@ -609,7 +859,7 @@ export class PokerTable extends DurableObject<Env> {
     const st = this.s.seats[h.toAct]!;
     const now = Date.now();
     this.s.turnStartedAt = now;
-    if (st.leaving) {
+    if (st.leaving || (c.tournament && (st.sitOut || st.away))) {
       this.s.turnEndsAt = this.s.bankEndsAt = now;
       this.runAutoTurns();
       return;
@@ -643,7 +893,11 @@ export class PokerTable extends DurableObject<Env> {
     });
     const eligible = this.s.seats
       .map((st, seat) => ({ st, seat }))
-      .filter((x) => x.st && x.st.stack > 0 && !x.st.sitOut && !x.st.away && !x.st.leaving);
+      .filter((x) => x.st && x.st.stack > 0 && (c.tournament ? true : !x.st.sitOut && !x.st.away && !x.st.leaving));
+    if (c.tournament && this.s.tour?.status !== "running") {
+      this.s.nextHandAt = null;
+      return false;
+    }
     if (eligible.length < 2 || !eligible.some((x) => !isBot(x.st!.playerId))) {
       this.s.nextHandAt = null;
       return false;
@@ -722,6 +976,7 @@ export class PokerTable extends DurableObject<Env> {
     // Bots somam numa linha só, na conta da Banca dos bots.
     const nets = new Map<string, number>();
     for (const p of h.players) nets.set(ledgerId(p.id), (nets.get(ledgerId(p.id)) ?? 0) + p.stack - p.startStack);
+    if (c.tournament) nets.clear(); // fichas do torneio não vão para o extrato (só o prêmio no fim)
     for (const [playerId, net] of nets) {
       if (net !== 0) {
         stmts.push(ledgerInsert({
@@ -757,12 +1012,13 @@ export class PokerTable extends DurableObject<Env> {
     const c = this.s.config;
     if (!c || this.busy()) return;
     await this.flushOutbox();
+    if (c.tournament && this.s.status !== "closed") return this.tournamentBetweenHands();
     await this.applyTopups();
     for (let i = 0; i < this.s.seats.length; i++) {
       const st = this.s.seats[i];
       if (!st) continue;
       if (st.leaving || this.s.status === "closed") {
-        if (st.stack > 0 && !c.practice) {
+        if (st.stack > 0 && !c.practice && !c.tournament) {
           this.s.outbox.push(cashoutStmts(st.playerId, c, st.stack));
         }
         this.event({ k: "info", text: `${st.nickname} saiu da mesa${st.stack > 0 && !c.practice ? ` com ${st.stack} fichas` : ""}.` });
@@ -969,8 +1225,10 @@ export class PokerTable extends DurableObject<Env> {
       maxSeats: c.maxSeats, minBuyIn: c.minBuyIn, maxBuyIn: c.maxBuyIn, actionSeconds: c.actionSeconds,
       practice: !!c.practice,
       fillBots: !!c.fillBots,
+      tournament: this.tourView(),
       allowBots: !!c.allowBots,
       canManageBots: att ? this.canManageBots(att) : false,
+      isMaster: !!att?.master,
       seats,
       handNo: this.s.handNo,
       street: revealing ? "showdown" : h?.street ?? null,

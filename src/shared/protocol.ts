@@ -37,6 +37,24 @@ export interface ResultView {
   cards?: string[];
 }
 
+export interface TournamentPlace { place: number; nickname: string; prize: number; playerId: string }
+
+export interface TournamentView {
+  status: "registering" | "running" | "finished" | "cancelled";
+  level: number;
+  levelEndsAt: number | null;
+  buyIn: number;
+  startingStack: number;
+  pcts: number[];
+  entrants: number;
+  remaining: number;
+  pool: number;
+  prizes: number[];
+  house: number;
+  places: TournamentPlace[];
+  next: { smallBlind: number; bigBlind: number };
+}
+
 export interface TableView {
   tableId: string;
   name: string;
@@ -49,10 +67,13 @@ export interface TableView {
   /** Mesa de treino (fichas de brincadeira, pode ter bots). */
   practice: boolean;
   fillBots: boolean;
+  tournament: TournamentView | null;
   /** Mesa valendo com bots permitidos pelo Master (fichas da Banca dos bots). */
   allowBots: boolean;
   /** Quem está vendo pode pôr/tirar bots. */
   canManageBots: boolean;
+  /** Quem está vendo é o Master Supreme. */
+  isMaster: boolean;
   actionSeconds: number;
   seats: (SeatView | null)[];
   handNo: number;
@@ -85,6 +106,7 @@ export type TableEvent =
   | { k: "street"; street: Street; board: string[] }
   | { k: "results"; results: ResultView[]; showdown: boolean }
   | { k: "reveal"; allIn: boolean; seats: number[] }
+  | { k: "tournament_end"; places: TournamentPlace[]; pool: number; house: number }
   | { k: "info"; text: string };
 
 /** Mensagem de chat. `voice` é um áudio curto em data URL (some do histórico depois de um tempo). */
@@ -118,8 +140,9 @@ export type ClientMsg =
   | { t: "cashout"; amount: number }
   | { t: "voice"; data: string; ms: number }
   | { t: "leave" }
+  | { t: "tour_start" }
   | { t: "sitout"; value: boolean }
-  | { t: "bot"; op: "add" | "remove" | "fill"; value?: boolean }
+  | { t: "bot"; op: "add" | "remove" | "fill"; value?: boolean; seat?: number }
   | { t: "action"; type: ActionType; amount?: number }
   | { t: "chat"; text: string }
   | { t: "emoji"; emoji: string }

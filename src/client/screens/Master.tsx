@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, fmt, fmtDate } from "../lib/api";
+import { splitPrize } from "../../engine/tournament";
 import { Logo } from "../components/Card";
 
 type Tab = "jogadores" | "convites" | "recargas" | "mesas" | "extrato" | "auditoria";
@@ -190,6 +191,9 @@ function Recharges() {
 function Tables() {
   const [rows, load] = useLoad<any>("/api/master/tables", "tables");
   const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3, fillBots: false, allowBots: false });
+  const [tour, setTour] = useState({ on: false, buyIn: 10, startingStack: 1000, levelMinutes: 5, pcts: "60,20,10" });
+  const pctList = tour.pcts.split(/[,; ]+/).filter(Boolean).map((x) => parseInt(x, 10));
+  const exemplo = splitPrize(tour.buyIn, f.maxSeats, pctList.every(Number.isFinite) ? pctList : []);
   const [bank, setBank] = useState<{ wallet: number; atTables: number } | null>(null);
   const loadBank = () => api("/api/master/bots-bank").then(setBank).catch(() => {});
   useEffect(() => { loadBank(); }, []);
@@ -201,6 +205,7 @@ function Tables() {
         <h3>🤖 Banca dos bots</h3>
         <p className="muted small">Os bots das salas valendo jogam com fichas desta banca. O que eles ganham volta para ela e o que perdem sai dela. Tudo aparece no extrato e na auditoria.</p>
         <p>Na banca: <b>{fmt(bank?.wallet ?? 0)}</b> · Com bots nas mesas: <b>{fmt(bank?.atTables ?? 0)}</b></p>
+        <p className="small">🏦 Banca Rahor Poker (parte dos torneios): <b>{fmt((bank as any)?.house ?? 0)}</b> $PKR</p>
         <div className="row">
           <button type="button" className="btn sm gold" onClick={async () => {
             const v = prompt("Quantas fichas colocar na Banca dos bots?", "10000");
@@ -218,7 +223,8 @@ function Tables() {
       </div>
       <form className="panel form" onSubmit={async (e) => {
         e.preventDefault();
-        try { await api("/api/master/tables", { body: f }); setErr(null); load(); } catch (x: any) { setErr(x.message); }
+        const payload = tour.on ? { ...f, practice: false, allowBots: false, tournament: { buyIn: tour.buyIn, startingStack: tour.startingStack, levelMinutes: tour.levelMinutes, pcts: pctList } } : f;
+        try { await api("/api/master/tables", { body: payload }); setErr(null); load(); } catch (x: any) { setErr(x.message); }
       }}>
         <h3>Criar sala</h3>
         <label>Nome<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
@@ -235,8 +241,29 @@ function Tables() {
           <label>Tempo (s)<input type="number" value={f.actionSeconds} onChange={num("actionSeconds")} /></label>
           <label>Banco de tempo (s)<input type="number" value={f.timeBankSeconds} onChange={num("timeBankSeconds")} /></label>
         </div>
-        <label className="check"><input type="checkbox" checked={f.practice} onChange={(e) => setF({ ...f, practice: e.target.checked, name: e.target.checked && f.name === "Mesa Principal" ? "Treino com Bots" : f.name })} /> Mesa de treino com bots (fichas de brincadeira, não mexe na carteira)</label>
-        {!f.practice && (
+        <label className="check"><input type="checkbox" checked={tour.on} onChange={(e) => { setTour({ ...tour, on: e.target.checked }); if (e.target.checked) setF({ ...f, practice: false, allowBots: false, name: f.name === "Mesa Principal" ? "Torneio dos Amigos" : f.name }); }} /> 🏆 Mesa de torneio</label>
+        {tour.on && (
+          <div className="tour-form">
+            <div className="row">
+              <label>Inscrição ($PKR da carteira)<input type="number" min={1} value={tour.buyIn} onChange={(e) => setTour({ ...tour, buyIn: parseInt(e.target.value || "0", 10) })} /></label>
+              <label>Fichas iniciais (PKR)<input type="number" min={1} value={tour.startingStack} onChange={(e) => setTour({ ...tour, startingStack: parseInt(e.target.value || "0", 10) })} /></label>
+            </div>
+            <div className="row">
+              <label>Minutos por nível de blind<input type="number" min={1} max={60} value={tour.levelMinutes} onChange={(e) => setTour({ ...tour, levelMinutes: parseInt(e.target.value || "0", 10) })} /></label>
+              <label>Premiação % (1º,2º,3º…)<input value={tour.pcts} onChange={(e) => setTour({ ...tour, pcts: e.target.value })} /></label>
+            </div>
+            <p className="muted small">
+              Blinds começam em {f.smallBlind}/{f.bigBlind} e sobem a cada {tour.levelMinutes} min. Começa quando a mesa enche ou quando você clicar em "Iniciar torneio".
+            </p>
+            <p className="small tour-example">
+              Exemplo com a mesa cheia ({f.maxSeats} jogadores): prêmio total <b>{fmt(exemplo.pool)}</b> $PKR ·{" "}
+              {exemplo.prizes.map((p, i) => <span key={i}>{i + 1}º <b>{fmt(p)}</b> · </span>)}
+              banca Rahor Poker <b>{fmt(exemplo.house)}</b>
+            </p>
+          </div>
+        )}
+        {!tour.on && <label className="check"><input type="checkbox" checked={f.practice} onChange={(e) => setF({ ...f, practice: e.target.checked, name: e.target.checked && f.name === "Mesa Principal" ? "Treino com Bots" : f.name })} /> Mesa de treino com bots (fichas de brincadeira, não mexe na carteira)</label>}
+        {!f.practice && !tour.on && (
           <label className="check"><input type="checkbox" checked={f.allowBots} onChange={(e) => setF({ ...f, allowBots: e.target.checked })} /> Permitir bots nesta sala valendo (fichas da Banca dos bots; você ou o dono põe e tira na mesa)</label>
         )}
         {!f.practice && f.allowBots && (
@@ -253,10 +280,13 @@ function Tables() {
       </form>
       {rows.map((t) => (
         <div key={t.id} className="ledger-row">
-          <div><b>{t.name}{t.practice ? " · 🤖 treino" : t.allow_bots ? " · 🤖 bots permitidos" : ""}</b><small>{fmt(t.small_blind)}/{fmt(t.big_blind)} · {t.seated ?? 0}/{t.max_seats} sentados · mão #{t.handNo ?? 0} · {{ open: "aberta", paused: "pausada", closed: "encerrada" }[t.status as string]}</small>
+          <div><b>{t.name}{t.tournament ? " · 🏆 torneio" : t.practice ? " · 🤖 treino" : t.allow_bots ? " · 🤖 bots permitidos" : ""}</b><small>{fmt(t.small_blind)}/{fmt(t.big_blind)} · {t.seated ?? 0}/{t.max_seats} sentados · mão #{t.handNo ?? 0} · {{ open: "aberta", paused: "pausada", closed: "encerrada" }[t.status as string]}</small>
             {t.players?.length ? <small>{t.players.join(", ")}</small> : null}</div>
           {t.status !== "closed" && (
             <div className="row">
+              {t.tournament && t.tour?.status === "registering" && (
+                <button className="btn sm gold" onClick={async () => { try { await api(`/api/master/tables/${t.id}/start`, { body: {} }); load(); } catch (x: any) { alert(x.message); } }}>Iniciar torneio ({t.tour.entrants} inscritos)</button>
+              )}
               {t.status === "open"
                 ? <button className="btn sm" onClick={async () => { await api(`/api/master/tables/${t.id}/pause`, { body: {} }); load(); }}>Pausar</button>
                 : <button className="btn sm gold" onClick={async () => { await api(`/api/master/tables/${t.id}/resume`, { body: {} }); load(); }}>Retomar</button>}
