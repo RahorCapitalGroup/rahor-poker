@@ -510,11 +510,14 @@ route("POST", "/api/master/tables", async (req, env) => {
   const timeBankSeconds = int(b.timeBankSeconds ?? 60, "Banco de tempo", 0, 600);
   const minBuyIn = int(b.minBuyIn ?? bigBlind * 20, "Buy-in mínimo", bigBlind, 100_000_000);
   const maxBuyIn = int(b.maxBuyIn ?? bigBlind * 100, "Buy-in máximo", minBuyIn, 100_000_000);
+  // Bots só em mesa de treino: as fichas de brincadeira nunca se misturam com as da carteira.
+  const practice = b.practice === true;
+  const bots = practice ? int(b.bots ?? 0, "Bots", 0, maxSeats - 1) : 0;
   const id = randomId(9);
-  const config = { id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn };
+  const config = { id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots };
   await env.DB.prepare(
-    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,'open',?)",
-  ).bind(id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, Date.now()).run();
+    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?)",
+  ).bind(id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, Date.now(), practice ? 1 : 0, bots).run();
   await tableCall(env, id, "init", config);
   return json({ ok: true, id });
 });

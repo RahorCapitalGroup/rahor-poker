@@ -182,7 +182,7 @@ function Recharges() {
 
 function Tables() {
   const [rows, load] = useLoad<any>("/api/master/tables", "tables");
-  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000 });
+  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3 });
   const [err, setErr] = useState<string | null>(null);
   const num = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: parseInt(e.target.value || "0", 10) });
   return (
@@ -206,12 +206,16 @@ function Tables() {
           <label>Tempo (s)<input type="number" value={f.actionSeconds} onChange={num("actionSeconds")} /></label>
           <label>Banco de tempo (s)<input type="number" value={f.timeBankSeconds} onChange={num("timeBankSeconds")} /></label>
         </div>
+        <label className="check"><input type="checkbox" checked={f.practice} onChange={(e) => setF({ ...f, practice: e.target.checked, name: e.target.checked && f.name === "Mesa Principal" ? "Treino com Bots" : f.name })} /> Mesa de treino com bots (fichas de brincadeira, não mexe na carteira)</label>
+        {f.practice && (
+          <label>Bots ao abrir (o jogador pode pôr ou tirar bots na mesa)<input type="number" min={0} max={f.maxSeats - 1} value={f.bots} onChange={num("bots")} /></label>
+        )}
         {err && <p className="err">{err}</p>}
         <button className="btn gold">Criar sala</button>
       </form>
       {rows.map((t) => (
         <div key={t.id} className="ledger-row">
-          <div><b>{t.name}</b><small>{fmt(t.small_blind)}/{fmt(t.big_blind)} · {t.seated ?? 0}/{t.max_seats} sentados · mão #{t.handNo ?? 0} · {{ open: "aberta", paused: "pausada", closed: "encerrada" }[t.status as string]}</small>
+          <div><b>{t.name}{t.practice ? " · 🤖 treino" : ""}</b><small>{fmt(t.small_blind)}/{fmt(t.big_blind)} · {t.seated ?? 0}/{t.max_seats} sentados · mão #{t.handNo ?? 0} · {{ open: "aberta", paused: "pausada", closed: "encerrada" }[t.status as string]}</small>
             {t.players?.length ? <small>{t.players.join(", ")}</small> : null}</div>
           {t.status !== "closed" && (
             <div className="row">

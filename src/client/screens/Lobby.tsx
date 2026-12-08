@@ -6,7 +6,7 @@ import { setPrefs, usePrefs } from "../lib/prefs";
 import { unlockAudio } from "../lib/sound";
 import type { Me } from "../App";
 
-interface TableRow { id: string; name: string; small_blind: number; big_blind: number; max_seats: number; min_buyin: number; max_buyin: number; status: string; seated: number }
+interface TableRow { id: string; name: string; small_blind: number; big_blind: number; max_seats: number; min_buyin: number; max_buyin: number; status: string; seated: number; practice?: number; bots?: number }
 interface LedgerRow { id: number; account: string; delta: number; kind: string; reason: string; created_at: number }
 const KIND_PT: Record<string, string> = { grant: "Master deu", revoke: "Master retirou", buyin: "Para a mesa", cashout: "Da mesa", hand: "Mão" };
 
@@ -79,8 +79,8 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
           {tables.map((t) => (
             <button key={t.id} className="table-row" onClick={() => { unlockAudio(); go(`/mesa/${t.id}`); }}>
               <div>
-                <b>{t.name}</b>
-                <small>Blinds {fmt(t.small_blind)}/{fmt(t.big_blind)} · Buy-in {fmt(t.min_buyin)}–{fmt(t.max_buyin)}</small>
+                <b>{t.name}{t.practice ? <span className="tag-treino">🤖 Treino</span> : null}</b>
+                <small>{t.practice ? "Jogue com bots para aprender · fichas de brincadeira" : `Blinds ${fmt(t.small_blind)}/${fmt(t.big_blind)} · Buy-in ${fmt(t.min_buyin)}–${fmt(t.max_buyin)}`}</small>
               </div>
               <div className="seats-pill">{t.status === "paused" ? "⏸ " : ""}{t.seated}/{t.max_seats}</div>
             </button>

@@ -42,6 +42,8 @@ export interface TableView {
   maxSeats: number;
   minBuyIn: number;
   maxBuyIn: number;
+  /** Mesa de treino (fichas de brincadeira, pode ter bots). */
+  practice: boolean;
   actionSeconds: number;
   seats: (SeatView | null)[];
   handNo: number;
@@ -86,6 +88,7 @@ export type ClientMsg =
   | { t: "topup"; amount: number }
   | { t: "leave" }
   | { t: "sitout"; value: boolean }
+  | { t: "bot"; op: "add" | "remove" }
   | { t: "action"; type: ActionType; amount?: number }
   | { t: "chat"; text: string }
   | { t: "emoji"; emoji: string }
