@@ -4,7 +4,10 @@ import { EMOJIS } from "../../shared/protocol";
 import { PlayingCard } from "../components/Card";
 import { HandRankings } from "../components/HandRankings";
 import { describeHand } from "../lib/handHelp";
-import { fmt } from "../lib/api";
+import { api, fmt } from "../lib/api";
+import { canRecord, playVoice, startRecording, type Recording } from "../lib/recorder";
+import type { ChatLine } from "../lib/useTable";
+import { HandRow } from "./History";
 import { setPrefs, usePrefs } from "../lib/prefs";
 import { sfx, unlockAudio } from "../lib/sound";
 import { useTable } from "../lib/useTable";
@@ -17,9 +20,13 @@ const ACTION_PT: Record<string, string> = { fold: "Desistiu", check: "Passou", c
 function seatPos(seat: number, max: number, mySeat: number | null, portrait: boolean) {
   const rel = (seat - (mySeat ?? 0) + max) % max;
   const angle = Math.PI / 2 + (rel / max) * Math.PI * 2;
-  const rx = portrait ? 45 : 45;
-  const ry = portrait ? 44 : 38;
-  return { left: `${50 + rx * Math.cos(angle)}%`, top: `${50 + ry * Math.sin(angle)}%` };
+  const c = Math.cos(angle);
+  const sn = Math.sin(angle);
+  if (!portrait) return { left: `${50 + 45 * c}%`, top: `${50 + 38 * sn}%` };
+  // Retrato: lugares empurrados para as laterais (formato de "estádio"), deixando o centro livre para as cartas da mesa
+  const x = Math.sign(c) * Math.abs(c) ** 0.55;
+  const y = Math.sign(sn) * Math.abs(sn) ** 0.5;
+  return { left: `${50 + 44 * x}%`, top: `${50 + 44 * y}%` };
 }
 
 export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me; go: (p: string) => void; refreshMe: () => void }) {
@@ -66,15 +73,25 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         if (w.some((r) => r.seat === v?.you.seat)) sfx.win();
         for (const r of w) {
           say(`${r.nickname} leva ${r.won}${r.handName ? ` com ${r.handName}` : ""}`);
-          setLog((l) => [...l.slice(-40), `🏆 ${r.nickname} leva ${fmt(r.won)}${r.handName ? ` (${r.handName})` : ""}`]);
+          setLog((l) => [...l.slice(-40), `🏆 ${r.nickname} leva ${fmt(r.won)}${r.handName ? ` (${r.handName}${r.why ? `, ${r.why}` : ""})` : ""}`]);
+        }
+        for (const r of e.results.filter((x) => x.won === 0 && x.handName)) {
+          setLog((l) => [...l.slice(-40), `   ${r.nickname} mostrou ${r.handName}`]);
         }
         setTimeout(refreshMe, 1500);
         break;
       }
       case "info":
         setLog((l) => [...l.slice(-40), e.text]);
+        setTimeout(refreshMe, 800); // sentou, saiu ou recarregou: a carteira mudou
         break;
     }
+  }, [refreshMe]);
+
+  // Carteira sempre em dia, mesmo se uma mensagem se perder
+  useEffect(() => {
+    const t = setInterval(refreshMe, 15_000);
+    return () => clearInterval(t);
   }, [refreshMe]);
 
   const { view, connected, error, chat, send, fatal, serverOffset } = useTable(tableId, onEvent);
@@ -109,16 +126,28 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
     return () => clearInterval(t);
   }, [serverOffset]);
 
+  // Áudios novos de outros jogadores tocam sozinhos se o som estiver ligado.
+  const playedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const last = chat[chat.length - 1];
+    if (!last || last.id === playedRef.current) return;
+    playedRef.current = last.id;
+    if (last.voice && !last.old && last.playerId !== view?.you.playerId && prefs.sound) playVoice(last.voice);
+  }, [chat, view?.you.playerId, prefs.sound]);
+
   if (fatal) return <div className="screen center"><p className="err">{fatal}</p><button className="btn" onClick={() => go("/")}>Voltar</button></div>;
   if (!view) return <div className="screen center"><div className="spinner" /><p className="muted">Conectando à mesa…</p></div>;
 
   const mySeat = view.you.seat;
   const me_ = mySeat !== null ? view.seats[mySeat] : null;
   const myHand = me_ && !me_.folded ? describeHand(me_.cards, view.board) : null;
+  // Balão de chat sobre o lugar de quem falou (some depois de alguns segundos).
+  const bubbles = new Map<string, ChatLine>();
+  for (const c of chat) if (!(c as any).old && now - c.ts < (c.voice ? 7000 : 5000)) bubbles.set(c.playerId, c);
   const winnerCards = new Set((view.lastResults ?? []).filter((r) => r.won > 0).flatMap((r) => r.bestCards ?? []));
 
   return (
-    <div className={`screen table-screen ${portrait ? "portrait" : "landscape"}`} onClick={unlockAudio}>
+    <div className={`screen table-screen ${portrait ? "portrait" : "landscape"} ${portrait && view.maxSeats >= 7 ? "crowded" : ""}`} onClick={unlockAudio}>
       <header className="table-top">
         <button className="btn sm" onClick={() => go("/")}>‹ Lobby</button>
         <div className="table-title">
@@ -128,7 +157,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         <div className="top-icons">
           <button className="icon help-btn" title="Classificação das mãos" onClick={() => setHelpOpen(true)}>?</button>
           <button className="icon" title="Som" onClick={() => setPrefs({ sound: !prefs.sound })}>{prefs.sound ? "🔊" : "🔇"}</button>
-          <button className="icon" title="Voz" onClick={() => setPrefs({ voice: !prefs.voice })}>{prefs.voice ? "🗣️" : "🤐"}</button>
+          <button className="icon" title="Narrador (voz que anuncia as jogadas)" onClick={() => setPrefs({ voice: !prefs.voice })}>{prefs.voice ? "🗣️" : "🤐"}</button>
           <span className={`dot ${connected ? "on" : ""}`} title={connected ? "Conectado" : "Reconectando"} />
         </div>
       </header>
@@ -151,6 +180,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
             <Seat
               key={i} i={i} s={s} view={view} pos={seatPos(i, view.maxSeats, mySeat, portrait)} now={now}
               flash={flash[i]} winner={winners.has(i)} dealKey={dealKey} winnerCards={winnerCards}
+              bubble={s ? bubbles.get(s.playerId) : undefined}
               onSit={() => mySeat === null && openSit(i)}
             />
           ))}
@@ -161,8 +191,13 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
       {view.lastResults && !view.toAct && (
         <div className="results-banner">
           {view.lastResults.filter((r) => r.won > 0).map((r) => (
-            <span key={r.seat}>🏆 {r.nickname} +{fmt(r.won)}{r.handName ? ` · ${r.handName}` : ""}</span>
+            <span key={r.seat}>🏆 {r.nickname} leva {fmt(r.won)}{r.handName ? ` · ${r.handName}` : ""}{r.why ? ` (${r.why})` : ""}</span>
           ))}
+          <small className="nets">
+            {view.lastResults.filter((r) => r.net !== 0).map((r) => (
+              <span key={r.seat} className={r.net > 0 ? "up" : "down"}>{r.nickname} {r.net > 0 ? "+" : "−"}{fmt(Math.abs(r.net))}</span>
+            ))}
+          </small>
         </div>
       )}
 
@@ -171,7 +206,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
       )}
       <ActionBar view={view} send={send} me={me_} />
       {helpOpen && <HandRankings current={myHand} onClose={() => setHelpOpen(false)} />}
-      <BottomPanel view={view} send={send} chat={chat} log={log} meWallet={me.balance} />
+      <BottomPanel view={view} send={send} chat={chat} log={log} meWallet={me.balance} go={go} />
     </div>
   );
 
@@ -188,9 +223,9 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
   }
 }
 
-function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit }: {
+function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit, bubble }: {
   i: number; s: SeatView | null; view: TableView; pos: { left: string; top: string }; now: number; flash?: string;
-  winner: boolean; dealKey: number; winnerCards: Set<string>; onSit: () => void;
+  winner: boolean; dealKey: number; winnerCards: Set<string>; onSit: () => void; bubble?: ChatLine;
 }) {
   if (!s) {
     return (
@@ -218,7 +253,7 @@ function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit
       <div className="cards" key={dealKey}>
         {s.hasCards && (s.cards
           ? s.cards.map((c, k) => <PlayingCard key={c} card={c} size={mine ? "md" : "sm"} delay={k * 120} highlight={winnerCards.has(c)} dim={s.folded} />)
-          : [0, 1].map((k) => <PlayingCard key={k} hidden size="sm" delay={k * 120} />))}
+          : [0, 1].map((k) => <PlayingCard key={k} hidden size="sm" delay={k * 120} dim={s.folded} />))}
       </div>
       <div className="plate">
         {isTurn && <svg className="timer" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16" style={{ strokeDashoffset: `${100 - pct * 100}`, stroke: inBank ? "#e5533d" : "#D4AF37" }} pathLength={100} /></svg>}
@@ -230,6 +265,11 @@ function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit
         {isTurn && <span className={`secs ${inBank ? "bank" : ""}`}>{secs}</span>}
         {view.button === i && <span className="dealer-btn">D</span>}
       </div>
+      {bubble && (
+        <button key={bubble.id} className={`chat-bubble ${bubble.emoji ? "emoji" : ""}`} onClick={() => bubble.voice && playVoice(bubble.voice)}>
+          {bubble.voice ? "🎤 ▶" : bubble.text}
+        </button>
+      )}
       {s.sittingOut && <span className="tag">ausente</span>}
       {!s.connected && <span className="tag">offline</span>}
       {s.leaving && <span className="tag">saindo</span>}
@@ -280,7 +320,11 @@ function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void
         </div>
       )}
       <div className="btn-row">
-        <button className="btn act fold" onClick={() => act("fold")}>Desistir</button>
+        <button className="btn act fold" onClick={() => {
+          // Desistir quando dá para passar de graça quase sempre é engano: confirma antes
+          if (legal.canCheck && !confirm("Ninguém apostou: você pode PASSAR sem pagar nada. Desistir mesmo assim?")) return;
+          act("fold");
+        }}>Desistir</button>
         {legal.canCheck
           ? <button className="btn act" onClick={() => act("check")}>Passar</button>
           : <button className="btn act" onClick={() => act(legal.callAmount >= me.stack ? "allin" : "call")}>{legal.callAmount >= me.stack ? `All-in ${fmt(me.stack)}` : `Pagar ${fmt(legal.callAmount)}`}</button>}
@@ -294,38 +338,104 @@ function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void
   );
 }
 
-function BottomPanel({ view, send, chat, log, meWallet }: { view: TableView; send: (m: any) => void; chat: any[]; log: string[]; meWallet: number }) {
+function BottomPanel({ view, send, chat, log, meWallet, go }: {
+  view: TableView; send: (m: any) => void; chat: (ChatLine & { old?: boolean })[]; log: string[]; meWallet: number; go: (p: string) => void;
+}) {
   const [tab, setTab] = useState<"chat" | "log" | "mesa" | null>(null);
   const [text, setText] = useState("");
+  const [seenTs, setSeenTs] = useState(0);
+  const [prev, setPrev] = useState<any[] | null>(null);
+  const [rec, setRec] = useState<{ r: Recording; started: number } | null>(null);
+  const [recErr, setRecErr] = useState<string | null>(null);
+  const [, tick] = useState(0);
   const endRef = useRef<HTMLDivElement>(null);
+  const myId = view.you.playerId;
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [chat, log, tab]);
+  // Chat aberto: tudo lido.
+  useEffect(() => {
+    if (tab === "chat" && chat.length) setSeenTs(chat[chat.length - 1].ts);
+  }, [tab, chat]);
+  // Mãos anteriores desta mesa (com as suas cartas).
+  useEffect(() => {
+    if (tab !== "log" || view.practice) return;
+    api(`/api/hands?table=${encodeURIComponent(view.tableId)}`).then((r) => setPrev(r.hands)).catch(() => setPrev([]));
+  }, [tab, view.tableId, view.practice, view.lastResults ? view.handNo : -1]);
+  useEffect(() => {
+    if (!rec) return;
+    const t = setInterval(() => tick((x) => x + 1), 250);
+    return () => clearInterval(t);
+  }, [rec]);
+  const unread = tab === "chat" ? 0 : chat.filter((c) => c.ts > seenTs && !c.old && c.playerId !== myId).length;
   const mine = view.you.seat !== null ? view.seats[view.you.seat] : null;
   const lastChat = chat[chat.length - 1];
+
+  async function toggleRec() {
+    setRecErr(null);
+    if (rec) return rec.r.stop();
+    try {
+      const r = await startRecording(
+        (data, ms) => { setRec(null); send({ t: "voice", data, ms }); },
+        (msg) => { setRec(null); setRecErr(msg); },
+      );
+      setRec({ r, started: Date.now() });
+    } catch {
+      setRecErr("Permita o microfone no navegador para mandar áudio.");
+    }
+  }
   return (
     <div className="bottom-panel">
       <div className="tabs small">
-        <button className={tab === "chat" ? "on" : ""} onClick={() => setTab(tab === "chat" ? null : "chat")}>💬 Chat</button>
+        <button className={tab === "chat" ? "on" : ""} onClick={() => setTab(tab === "chat" ? null : "chat")}>💬 Chat{unread > 0 && <span className="badge">{unread}</span>}</button>
         <button className={tab === "log" ? "on" : ""} onClick={() => setTab(tab === "log" ? null : "log")}>📜 Jogadas</button>
         <button className={tab === "mesa" ? "on" : ""} onClick={() => setTab(tab === "mesa" ? null : "mesa")}>⚙️ Lugar</button>
       </div>
-      {!tab && lastChat && Date.now() - lastChat.ts < 6000 && <div className="chat-peek">{lastChat.avatar} <b>{lastChat.nickname}</b>: {lastChat.text}</div>}
+      {!tab && lastChat && !lastChat.old && Date.now() - lastChat.ts < 6000 && <div className="chat-peek" onClick={() => setTab("chat")}>{lastChat.avatar} <b>{lastChat.nickname}</b>: {lastChat.text}</div>}
       {tab === "chat" && (
         <div className="drawer">
           <div className="lines">
-            {chat.map((c, i) => <div key={i} className={c.emoji ? "emoji-line" : ""}>{c.avatar} <b>{c.nickname}</b>: {c.text}</div>)}
+            {chat.map((c) => (
+              <div key={c.id} className={`chat-line ${c.emoji ? "emoji-line" : ""} ${c.playerId === myId ? "mine" : ""} ${c.ts > seenTs && c.playerId !== myId ? "new" : ""}`}>
+                <span className="chat-who">{c.avatar} <b>{c.playerId === myId ? "Você" : c.nickname}</b></span>
+                {c.voice
+                  ? <button className="voice-btn" onClick={() => playVoice(c.voice!)}>▶ Áudio {Math.round((c.voiceMs ?? 0) / 1000)}s</button>
+                  : <span className="chat-text">{c.text}</span>}
+                <small className="chat-time">{new Date(c.ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</small>
+              </div>
+            ))}
             <div ref={endRef} />
           </div>
           <div className="emojis">{EMOJIS.map((e) => <button key={e} onClick={() => send({ t: "emoji", emoji: e })}>{e}</button>)}</div>
           <form className="chat-form" onSubmit={(e) => { e.preventDefault(); if (text.trim()) send({ t: "chat", text }); setText(""); }}>
-            <input value={text} onChange={(e) => setText(e.target.value)} maxLength={200} placeholder="Mensagem" />
-            <button className="btn sm gold">Enviar</button>
+            {rec
+              ? <span className="rec-live">● Gravando {Math.floor((Date.now() - rec.started) / 1000)}s / 15s</span>
+              : <input value={text} onChange={(e) => setText(e.target.value)} maxLength={200} placeholder="Mensagem" />}
+            {canRecord() && (
+              <button type="button" className={`btn sm mic ${rec ? "on" : ""}`} title={rec ? "Parar e enviar" : "Gravar áudio"} onClick={toggleRec}>{rec ? "⏹ Enviar" : "🎤"}</button>
+            )}
+            {rec
+              ? <button type="button" className="btn sm" onClick={() => { rec.r.cancel(); setRec(null); }}>✕</button>
+              : <button className="btn sm gold">Enviar</button>}
           </form>
+          {recErr && <small className="err">{recErr}</small>}
         </div>
       )}
       {tab === "log" && (
-        <div className="drawer"><div className="lines">{log.map((l, i) => <div key={i}>{l}</div>)}<div ref={endRef} /></div></div>
+        <div className="drawer">
+          <div className="lines">
+            {log.map((l, i) => <div key={i}>{l}</div>)}
+            {!view.practice && (
+              <div className="prev-hands">
+                <b className="small">Mãos anteriores desta mesa</b>
+                {!prev && <small className="muted">Carregando…</small>}
+                {prev?.length === 0 && <small className="muted">Nenhuma mão terminada ainda.</small>}
+                {prev?.slice(0, 20).map((h) => <HandRow key={h.id} h={h} go={go} showTable={false} />)}
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+        </div>
       )}
       {tab === "mesa" && (
         <div className="drawer seat-opts">
@@ -342,13 +452,19 @@ function BottomPanel({ view, send, chat, log, meWallet }: { view: TableView; sen
             </>
           ) : mine ? (
             <>
-              <p className="muted small">Na mesa: {fmt(mine.stack)} · Carteira: {fmt(meWallet)}{view.you.pendingTopup ? ` · Recarga na próxima mão: ${fmt(view.you.pendingTopup)}` : ""}</p>
+              <p className="muted small">Na mesa agora: <b>{fmt(mine.stack)}</b> · Carteira: <b>{fmt(meWallet)}</b> · Total: <b>{fmt(meWallet + mine.stack)}</b>{view.you.pendingTopup ? ` · Recarga na próxima mão: ${fmt(view.you.pendingTopup)}` : ""}{view.you.pendingCashout ? ` · Para a carteira ao fim da mão: ${fmt(view.you.pendingCashout)}` : ""}</p>
               <div className="row wrap">
                 <button className="btn sm" onClick={() => {
                   const v = prompt(`Adicionar fichas da carteira (máx. na mesa ${view.maxBuyIn})`, String(view.minBuyIn));
                   const n = v ? parseInt(v, 10) : NaN;
                   if (Number.isFinite(n)) send({ t: "topup", amount: n });
                 }}>+ Fichas da carteira</button>
+                <button className="btn sm" disabled={mine.stack - view.you.pendingCashout <= 0} onClick={() => {
+                  const disp = mine.stack - view.you.pendingCashout;
+                  const v = prompt(`Guardar fichas na carteira (você tem ${disp} na mesa). Você continua sentado com o resto.`, String(disp));
+                  const n = v ? parseInt(v, 10) : NaN;
+                  if (Number.isFinite(n) && n > 0 && confirm(`Guardar ${n} fichas na carteira?${view.street && mine.inHand ? " Acontece ao fim desta mão." : ""}`)) send({ t: "cashout", amount: n });
+                }}>− Guardar na carteira</button>
                 <button className="btn sm" onClick={() => send({ t: "sitout", value: !mine.sittingOut })}>{mine.sittingOut ? "Voltar a jogar" : "Ficar ausente"}</button>
                 <button className="btn sm danger" onClick={() => confirm("Sair da mesa? As fichas voltam para a carteira ao fim da mão.") && send({ t: "leave" })}>Sair da mesa</button>
               </div>

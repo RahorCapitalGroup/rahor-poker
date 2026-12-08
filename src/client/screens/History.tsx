@@ -13,17 +13,36 @@ export function HistoryList({ go }: { go: (p: string) => void }) {
       {!hands && <div className="spinner" />}
       {hands?.length === 0 && <p className="muted">Você ainda não jogou nenhuma mão.</p>}
       <div className="list">
-        {hands?.map((h) => (
-          <button key={h.id} className="table-row" onClick={() => go(`/historico/${h.id}`)}>
-            <div>
-              <b>{h.table_name} · Mão #{h.hand_no}</b>
-              <small>{fmtDate(h.ended_at)} · Pote {fmt(h.pot)} · {JSON.parse(h.board).join(" ") || "sem flop"}</small>
-            </div>
-            <b className={h.my_net >= 0 ? "pos-net" : "neg-net"}>{h.my_net > 0 ? "+" : ""}{fmt(h.my_net ?? 0)}</b>
-          </button>
-        ))}
+        {hands?.map((h) => <HandRow key={h.id} h={h} go={go} />)}
       </div>
     </div>
+  );
+}
+
+/** Cartas que eu tive na mão: do servidor ou, para mãos antigas, guardadas neste aparelho. */
+export function myCardsOf(h: { id: string; my_cards?: string | null }): string[] | null {
+  try {
+    const srv = h.my_cards ? (JSON.parse(h.my_cards) as string[]) : [];
+    if (srv.length) return srv;
+    return JSON.parse(localStorage.getItem(`rp_cards_${h.id}`) ?? "null");
+  } catch { return null; }
+}
+
+export function HandRow({ h, go, showTable = true }: { h: any; go: (p: string) => void; showTable?: boolean }) {
+  const mine = myCardsOf(h);
+  const board: string[] = (() => { try { return JSON.parse(h.board); } catch { return []; } })();
+  return (
+    <button className="table-row hand-row" onClick={() => go(`/historico/${h.id}`)}>
+      <div className="hand-row-main">
+        <b>{showTable ? `${h.table_name} · ` : ""}Mão #{h.hand_no}</b>
+        <small>{fmtDate(h.ended_at)} · Pote {fmt(h.pot)}</small>
+        <div className="hand-row-cards">
+          <div className="mini-cards">{mine ? mine.map((c) => <PlayingCard key={c} card={c} size="sm" />) : <span className="muted small">—</span>}</div>
+          <div className="mini-cards board-mini">{board.length ? board.map((c) => <PlayingCard key={c} card={c} size="sm" />) : <span className="muted small">sem flop</span>}</div>
+        </div>
+      </div>
+      {h.my_net !== null && h.my_net !== undefined && <b className={h.my_net >= 0 ? "pos-net" : "neg-net"}>{h.my_net > 0 ? "+" : ""}{fmt(h.my_net)}</b>}
+    </button>
   );
 }
 
@@ -88,12 +107,11 @@ export function HandReplay({ id, go }: { id: string; go: (p: string) => void }) 
   const s = hand.summary;
   const st = steps[Math.min(i, steps.length - 1)];
   const mineLocal = (() => { try { return JSON.parse(localStorage.getItem(`rp_cards_${hand.id}`) ?? "null"); } catch { return null; } })();
-  const cardsFor = (seat: number, playerId: string): string[] | null => {
-    const shown = hand.cards.find((c: any) => c.seat === seat && c.cards.length);
-    if (shown) return shown.cards;
+  const cardsFor = (seat: number): string[] | null => {
+    const known = hand.cards.find((c: any) => c.seat === seat && c.cards.length);
+    if (known) return known.cards;
     const mine = hand.cards.find((c: any) => c.seat === seat && c.mine);
     if (mine && mineLocal) return mineLocal;
-    void playerId;
     return null;
   };
   const isLast = i >= steps.length - 1;
@@ -106,13 +124,13 @@ export function HandReplay({ id, go }: { id: string; go: (p: string) => void }) 
       <p className="replay-pot">Pote {fmt(st.pot)}</p>
       <div className="list">
         {s.seats.map((p: any) => {
-          const cards = cardsFor(p.seat, p.playerId);
+          const cards = cardsFor(p.seat);
           const res = s.results.find((r: any) => r.seat === p.seat);
           return (
             <div key={p.seat} className={`ledger-row ${st.folded.has(p.seat) ? "folded" : ""}`}>
               <div className="row">
                 {s.button === p.seat && <span className="dealer-btn static">D</span>}
-                <div className="mini-cards">{cards ? cards.map((c) => <PlayingCard key={c} card={c} size="sm" />) : <><PlayingCard hidden size="sm" /><PlayingCard hidden size="sm" /></>}</div>
+                <div className="mini-cards">{cards ? cards.map((c) => <PlayingCard key={c} card={c} size="sm" dim={st.folded.has(p.seat)} />) : <><PlayingCard hidden size="sm" /><PlayingCard hidden size="sm" /></>}</div>
                 <div><b>{p.nickname}</b><small>{fmt(st.stacks[p.seat])}{st.bets[p.seat] ? ` · aposta ${fmt(st.bets[p.seat])}` : ""}</small></div>
               </div>
               {isLast && res && <b className={res.net >= 0 ? "pos-net" : "neg-net"}>{res.net > 0 ? "+" : ""}{fmt(res.net)}</b>}
@@ -128,7 +146,7 @@ export function HandReplay({ id, go }: { id: string; go: (p: string) => void }) 
         <button className="btn sm" onClick={() => setI((x) => Math.min(steps.length - 1, x + 1))}>▶︎|</button>
         <button className="btn sm" onClick={() => setI(steps.length - 1)}>⏭</button>
       </div>
-      <p className="muted small center-text">Passo {i + 1} de {steps.length}. Cartas de outros jogadores só aparecem se foram mostradas no showdown.</p>
+      <p className="muted small center-text">Passo {i + 1} de {steps.length}. Você sempre vê as suas cartas; as dos outros só se foram mostradas no showdown.</p>
     </div>
   );
 }

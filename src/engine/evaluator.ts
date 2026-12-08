@@ -33,6 +33,50 @@ export interface HandValue {
   name: string;
   /** As 5 cartas que formam a mão. */
   cards: Card[];
+  /** Descrição completa, ex.: "Dois pares: Damas e Cincos, kicker Rei". */
+  detail: string;
+}
+
+const NOME_POSTO: Record<number, [string, string]> = {
+  2: ["Dois", "Dois"], 3: ["Três", "Três"], 4: ["Quatro", "Quatros"], 5: ["Cinco", "Cincos"], 6: ["Seis", "Seis"],
+  7: ["Sete", "Setes"], 8: ["Oito", "Oitos"], 9: ["Nove", "Noves"], 10: ["Dez", "Dez"], 11: ["Valete", "Valetes"],
+  12: ["Dama", "Damas"], 13: ["Rei", "Reis"], 14: ["Ás", "Ases"],
+};
+const um = (r: number) => NOME_POSTO[r][0];
+const varios = (r: number) => NOME_POSTO[r][1];
+
+export function describeValue(category: HandCategory, k: number[]): string {
+  switch (category) {
+    case HandCategory.RoyalFlush: return "Royal flush";
+    case HandCategory.StraightFlush: return `Straight flush até ${um(k[0])}`;
+    case HandCategory.Quads: return `Quadra de ${varios(k[0])}, kicker ${um(k[1])}`;
+    case HandCategory.FullHouse: return `Full house: ${varios(k[0])} com ${varios(k[1])}`;
+    case HandCategory.Flush: return `Flush com ${um(k[0])} alto`;
+    case HandCategory.Straight: return `Sequência até ${um(k[0])}`;
+    case HandCategory.Trips: return `Trinca de ${varios(k[0])}`;
+    case HandCategory.TwoPair: return `Dois pares: ${varios(k[0])} e ${varios(k[1])}`;
+    case HandCategory.Pair: return `Par de ${varios(k[0])}`;
+    default: return `Carta alta: ${um(k[0])}`;
+  }
+}
+
+/** Postos que decidem a mão, na ordem de desempate (ex.: dois pares → [par alto, par baixo, kicker]). */
+export function tiebreakRanks(v: HandValue): number[] {
+  const out: number[] = [];
+  let s = v.score;
+  for (let i = 0; i < 5; i++) { out.unshift(s % 16); s = Math.floor(s / 16); }
+  return out.filter((x) => x > 0);
+}
+
+/** Por que a mão "a" venceu "b" (mesma categoria): devolve o kicker que decidiu, se foi kicker. */
+export function kickerDecisivo(a: HandValue, b: HandValue): string | null {
+  if (a.category !== b.category || a.score <= b.score) return null;
+  const ka = tiebreakRanks(a), kb = tiebreakRanks(b);
+  const principais: Record<number, number> = { 0: 0, 1: 1, 2: 2, 3: 1, 4: 1, 5: 0, 6: 2, 7: 1, 8: 1, 9: 1 };
+  for (let i = 0; i < ka.length; i++) {
+    if (ka[i] !== kb[i]) return i >= principais[a.category] ? um(ka[i]) : null;
+  }
+  return null;
 }
 
 function pack(category: number, kickers: number[]): number {
@@ -90,7 +134,7 @@ export function evaluate5(cards: Card[]): HandValue {
     category = HandCategory.HighCard;
     kickers = ranks;
   }
-  return { score: pack(category, kickers), category, name: CATEGORY_NAMES_PT[category], cards: cards.slice() };
+  return { score: pack(category, kickers), category, name: CATEGORY_NAMES_PT[category], cards: cards.slice(), detail: describeValue(category, kickers) };
 }
 
 /** Melhor mão de 5 cartas entre 5 a 7 cartas. */
