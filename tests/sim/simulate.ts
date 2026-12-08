@@ -41,6 +41,7 @@ interface Bot {
   msgs: { raw: string; handNo: number; street: string | null; at: number }[];
   ownCards: Map<number, string[]>;
   paused: boolean;
+  topping?: boolean;
 }
 
 const bots: Bot[] = [];
@@ -59,6 +60,12 @@ function connect(b: Bot): Promise<void> {
         b.msgs.push({ raw: s, handNo: m.view.handNo, street: m.view.street, at: Date.now() });
         const mine = m.view.you.seat !== null ? m.view.seats[m.view.you.seat] : null;
         if (mine?.cards) b.ownCards.set(m.view.handNo, mine.cards);
+        // Sem fichas na mesa: recarrega da carteira (aplicado entre mãos).
+        if (mine && mine.stack === 0 && !mine.inHand && !m.view.you.pendingTopup && !b.paused && !b.topping) {
+          b.topping = true;
+          b.ws?.send(JSON.stringify({ t: "topup", amount: 600 }));
+          setTimeout(() => (b.topping = false), 3000);
+        }
         const legal = m.view.you.legal;
         if (legal && !b.paused) setTimeout(() => decide(b, legal, m.view), 15 + Math.random() * 40);
       } else {
@@ -77,7 +84,7 @@ function decide(b: Bot, legal: any, view: any) {
   else if (r < 0.92 && (legal.canBet || legal.canRaise)) {
     const to = Math.min(legal.maxTo, legal.minTo + Math.floor(Math.random() * legal.minTo));
     msg = { t: "action", type: to >= legal.maxTo ? "allin" : legal.canBet ? "bet" : "raise", amount: to };
-  } else if (legal.canBet || legal.canRaise) msg = { t: "action", type: "allin" };
+  } else if (r < 0.95 && (legal.canBet || legal.canRaise)) msg = { t: "action", type: "allin" };
   else msg = { t: "action", type: legal.canCheck ? "check" : "call" };
   b.ws?.send(JSON.stringify(msg));
 }

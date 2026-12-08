@@ -129,6 +129,16 @@ export class PokerTable extends DurableObject<Env> {
         });
         return ok({ stacks, pendingWrites: this.s.outbox.length });
       }
+      case "debug": {
+        // Diagnóstico para o Master: nunca inclui cartas.
+        const h = this.s.hand;
+        return ok({
+          status: this.s.status, handNo: this.s.handNo, street: h?.street ?? null, toAct: h?.toAct ?? null,
+          now: Date.now(), turnEndsAt: this.s.turnEndsAt, bankEndsAt: this.s.bankEndsAt, nextHandAt: this.s.nextHandAt,
+          alarm: await this.ctx.storage.getAlarm(), outbox: this.s.outbox.length,
+          seats: this.s.seats.map((x, i) => x && { seat: i, nick: x.nickname, stack: this.liveStack(i), connected: this.connected(x.playerId), away: x.away, sitOut: x.sitOut, leaving: x.leaving, timeBank: x.timeBank }),
+        });
+      }
       case "pause":
         if (this.s.status === "closed") return err("Mesa encerrada");
         this.s.status = "paused";

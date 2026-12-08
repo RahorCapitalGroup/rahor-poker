@@ -398,6 +398,11 @@ route("POST", "/api/master/tables", async (req, env) => {
   return json({ ok: true, id });
 });
 
+route("GET", "/api/master/tables/:id/debug", async (req, env, [id]) => {
+  await requireMaster(req, env);
+  return json(await tableCall(env, id, "debug"));
+});
+
 route("POST", "/api/master/tables/:id/:op", async (req, env, [id, op]) => {
   await requireMaster(req, env);
   if (!["pause", "resume", "close"].includes(op)) throw new HttpError(404, "Rota");
