@@ -247,7 +247,8 @@ route("POST", "/api/idade", async (req, env) => {
 
 route("GET", "/api/me", async (req, env) => {
   const p = await requirePlayer(req, env);
-  return json({ id: p.id, nickname: p.nickname, avatar: p.avatar, master: !!p.master, balance: await balance(env.DB, p.id, "wallet") });
+  const naMesa = await env.DB.prepare("SELECT COALESCE(SUM(delta),0) AS s FROM ledger WHERE player_id=? AND account LIKE 'table:%'").bind(p.id).first<{ s: number }>();
+  return json({ id: p.id, nickname: p.nickname, avatar: p.avatar, master: !!p.master, balance: await balance(env.DB, p.id, "wallet"), atTables: naMesa?.s ?? 0 });
 });
 
 route("GET", "/api/me/ledger", async (req, env) => {
@@ -305,11 +306,12 @@ route("GET", "/api/hands", async (req, env) => {
   const rows = table
     ? await env.DB.prepare(
         `SELECT h.id, h.table_id, h.hand_no, h.ended_at, h.pot, h.board, t.name AS table_name,
-           (SELECT net FROM hand_players hp WHERE hp.hand_id=h.id AND hp.player_id=?) AS my_net
-         FROM hands h LEFT JOIN poker_tables t ON t.id=h.table_id WHERE h.table_id=? ORDER BY h.ended_at DESC LIMIT 100`,
+           (SELECT net FROM hand_players hp WHERE hp.hand_id=h.id AND hp.player_id=?1) AS my_net,
+           (SELECT cards FROM hand_players hp WHERE hp.hand_id=h.id AND hp.player_id=?1) AS my_cards
+         FROM hands h LEFT JOIN poker_tables t ON t.id=h.table_id WHERE h.table_id=?2 ORDER BY h.ended_at DESC LIMIT 50`,
       ).bind(p.id, table).all()
     : await env.DB.prepare(
-        `SELECT h.id, h.table_id, h.hand_no, h.ended_at, h.pot, h.board, t.name AS table_name, hp.net AS my_net
+        `SELECT h.id, h.table_id, h.hand_no, h.ended_at, h.pot, h.board, t.name AS table_name, hp.net AS my_net, hp.cards AS my_cards
          FROM hand_players hp JOIN hands h ON h.id=hp.hand_id LEFT JOIN poker_tables t ON t.id=h.table_id
          WHERE hp.player_id=? ORDER BY h.ended_at DESC LIMIT 100`,
       ).bind(p.id).all();
@@ -372,7 +374,7 @@ route("GET", "/api/master/players", async (req, env) => {
        p.cpf_final, p.nome_completo, p.nascimento,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account='wallet'),0) AS wallet,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account LIKE 'table:%'),0) AS at_tables
-     FROM players p ORDER BY p.status='pending' DESC, p.nickname`,
+     FROM players p ORDER BY p.created_at, p.id`, // ordem fixa: aprovar não muda a posição dos cards
   ).all();
   return json({ players: rows.results });
 });
@@ -442,10 +444,13 @@ route("POST", "/api/master/chips", async (req, env) => {
   const amount = int(b.amount, "Valor", -10_000_000, 10_000_000);
   if (amount === 0) throw new HttpError(400, "Valor inválido");
   const reason = str(b.reason ?? (amount > 0 ? "Fichas do Master" : "Retirada do Master"), "Motivo", 1, 140);
-  const p = await env.DB.prepare("SELECT id FROM players WHERE id=?").bind(playerId).first();
+  const p = await env.DB.prepare("SELECT id, nickname, status FROM players WHERE id=?").bind(playerId).first<{ id: string; nickname: string; status: string }>();
   if (!p) throw new HttpError(404, "Jogador não encontrado");
+  // O painel manda o apelido que a pessoa confirmou: se não bater, nada é lançado.
+  if (b.nickname !== undefined && b.nickname !== p.nickname) throw new HttpError(409, "O jogador mudou na tela. Recarregue e confira antes de lançar.");
+  if (p.status !== "active") throw new HttpError(400, "Aprove o jogador antes de dar fichas");
   if (!(await grant(env.DB, playerId, amount, reason, who))) throw new HttpError(400, "Saldo da carteira insuficiente para retirar");
-  return json({ ok: true, balance: await balance(env.DB, playerId, "wallet") });
+  return json({ ok: true, nickname: p.nickname, balance: await balance(env.DB, playerId, "wallet") });
 });
 
 route("GET", "/api/master/ledger", async (req, env) => {
@@ -513,12 +518,43 @@ route("POST", "/api/master/tables", async (req, env) => {
   // Bots só em mesa de treino: as fichas de brincadeira nunca se misturam com as da carteira.
   const practice = b.practice === true;
   const bots = practice ? int(b.bots ?? 0, "Bots", 0, maxSeats - 1) : 0;
+  const fillBots = practice && b.fillBots === true;
+  const id = await createTable(env, { name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots, fillBots, ownerId: null });
+  return json({ ok: true, id });
+});
+
+async function createTable(env: Env, t: {
+  name: string; smallBlind: number; bigBlind: number; maxSeats: number; actionSeconds: number; timeBankSeconds: number;
+  minBuyIn: number; maxBuyIn: number; practice: boolean; bots: number; fillBots: boolean; ownerId: string | null;
+}): Promise<string> {
   const id = randomId(9);
-  const config = { id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots };
+  const { ownerId, ...config } = t;
   await env.DB.prepare(
-    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?)",
-  ).bind(id, name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, Date.now(), practice ? 1 : 0, bots).run();
-  await tableCall(env, id, "init", config);
+    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots,fill_bots,owner_id) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?)",
+  ).bind(id, t.name, t.smallBlind, t.bigBlind, t.maxSeats, t.actionSeconds, t.timeBankSeconds, t.minBuyIn, t.maxBuyIn, Date.now(), t.practice ? 1 : 0, t.bots, t.fillBots ? 1 : 0, ownerId).run();
+  await tableCall(env, id, "init", { id, ...config });
+  return id;
+}
+
+// Qualquer jogador pode abrir a própria mesa de treino: fichas de brincadeira, nada sai da carteira.
+route("POST", "/api/tables/practice", async (req, env) => {
+  const p = await requirePlayer(req, env);
+  const b = await body(req);
+  const blinds: Record<string, [number, number]> = { baixo: [5, 10], medio: [25, 50], alto: [100, 200] };
+  const [smallBlind, bigBlind] = blinds[String(b.level ?? "baixo")] ?? blinds.baixo;
+  const maxSeats = int(b.maxSeats ?? 6, "Lugares", 2, 9);
+  const bots = int(b.bots ?? Math.min(3, maxSeats - 1), "Bots", 0, maxSeats - 1);
+  const fillBots = b.fillBots === true;
+  // Uma mesa de treino aberta por jogador: a anterior é encerrada.
+  const old = await env.DB.prepare("SELECT id FROM poker_tables WHERE owner_id=? AND practice=1 AND status!='closed'").bind(p.id).all<{ id: string }>();
+  for (const t of old.results) {
+    await tableCall(env, t.id, "close", {}).catch(() => {});
+    await env.DB.prepare("UPDATE poker_tables SET status='closed' WHERE id=?").bind(t.id).run();
+  }
+  const id = await createTable(env, {
+    name: `Treino de ${p.nickname}`.slice(0, 40), smallBlind, bigBlind, maxSeats, actionSeconds: 30, timeBankSeconds: 60,
+    minBuyIn: bigBlind * 20, maxBuyIn: bigBlind * 100, practice: true, bots, fillBots, ownerId: p.id,
+  });
   return json({ ok: true, id });
 });
 

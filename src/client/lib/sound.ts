@@ -51,4 +51,8 @@ export const sfx = {
   turn: () => { tone(880, 0.12, "sine", 0.07); tone(1320, 0.18, "sine", 0.06, 0.12); },
   win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, "triangle", 0.06, i * 0.09)),
   tick: () => tone(1000, 0.03, "square", 0.02),
+  /** Tensão: all-in / showdown. */
+  drama: () => { tone(110, 0.9, "sawtooth", 0.035); tone(165, 0.9, "sine", 0.05, 0.05); tone(220, 0.6, "sine", 0.04, 0.5); },
+  /** Batida antes de cada carta da revelação. */
+  heartbeat: () => { tone(70, 0.12, "sine", 0.12); tone(60, 0.14, "sine", 0.1, 0.18); },
 };

@@ -3,7 +3,7 @@ import { evaluateBest, HandCategory } from "../../engine/evaluator";
 import { rankOf } from "../../engine/cards";
 
 const ONE: Record<number, string> = { 14: "Ás", 13: "Rei", 12: "Dama", 11: "Valete", 10: "10", 9: "9", 8: "8", 7: "7", 6: "6", 5: "5", 4: "4", 3: "3", 2: "2" };
-const MANY: Record<number, string> = { 14: "Ases", 13: "Reis", 12: "Damas", 11: "Valetes", 10: "Dez", 9: "Noves", 8: "Oitos", 7: "Setes", 6: "Seis", 5: "Cincos", 4: "Quatros", 3: "Treses", 2: "Dois" };
+const MANY: Record<number, string> = { 14: "Ases", 13: "Reis", 12: "Damas", 11: "Valetes", 10: "10", 9: "9", 8: "8", 7: "7", 6: "6", 5: "5", 4: "4", 3: "3", 2: "2" };
 
 export interface MyHand {
   category: HandCategory;

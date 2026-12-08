@@ -21,6 +21,21 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [treino, setTreino] = useState<{ level: string; maxSeats: number; bots: number; fillBots: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const criarTreino = async () => {
+    if (!treino) return;
+    setBusy(true);
+    try {
+      const r = await api("/api/tables/practice", { body: treino });
+      unlockAudio();
+      go(`/mesa/${r.id}`);
+    } catch (e: any) {
+      setMsg(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const prefs = usePrefs();
 
   const load = useCallback(() => {
@@ -52,11 +67,12 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
     <div className="screen lobby">
       <header className="topbar">
         <div className="who"><Logo size={36} /><div><b>{me.avatar} {me.nickname}</b><small>Rahor Poker</small></div></div>
-        <div className="balance" title="Saldo da carteira"><small>Carteira</small><b>{fmt(me.balance)}</b></div>
+        <div className="balance" title="Saldo da carteira"><small>Carteira</small><b>{fmt(me.balance)}</b>{me.atTables ? <small>+ {fmt(me.atTables)} na mesa</small> : null}</div>
       </header>
 
       <div className="actions-row">
         <button className="btn gold" onClick={() => setAskOpen(true)}>Pedir fichas</button>
+        <button className="btn" onClick={() => setTreino({ level: "baixo", maxSeats: 6, bots: 3, fillBots: true })}>🤖 Treinar com bots</button>
         <button className="btn" onClick={() => go("/historico")}>Histórico</button>
         <button className="btn" onClick={() => setHelpOpen(true)}>Como jogar</button>
         {me.master && <button className="btn" onClick={() => go("/master")}>Painel Master</button>}
@@ -75,7 +91,7 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
 
       {tab === "mesas" && (
         <div className="list">
-          {tables.length === 0 && <p className="muted">Nenhuma mesa aberta. O Master Supreme cria as salas.</p>}
+          {tables.length === 0 && <p className="muted">Nenhuma mesa aberta. O Master Supreme cria as salas, ou abra uma mesa de treino com bots.</p>}
           {tables.map((t) => (
             <button key={t.id} className="table-row" onClick={() => { unlockAudio(); go(`/mesa/${t.id}`); }}>
               <div>
@@ -126,6 +142,34 @@ export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () =
         <span className="fine">Fichas sem valor monetário · 18+</span>
       </footer>
 
+      {treino && (
+        <div className="modal" onClick={() => setTreino(null)}>
+          <div className="panel form" onClick={(e) => e.stopPropagation()}>
+            <h3>🤖 Mesa de treino</h3>
+            <p className="muted small">Fichas de brincadeira: nada sai da sua carteira e nada entra no ranking. Os bots jogam sozinhos para você praticar. Se você já tinha uma mesa de treino aberta, ela é fechada.</p>
+            <label>Blinds
+              <select value={treino.level} onChange={(e) => setTreino({ ...treino, level: e.target.value })}>
+                <option value="baixo">5/10 (fichas 1.000)</option>
+                <option value="medio">25/50 (fichas 5.000)</option>
+                <option value="alto">100/200 (fichas 20.000)</option>
+              </select>
+            </label>
+            <label>Lugares na mesa
+              <input type="number" min={2} max={9} value={treino.maxSeats} onChange={(e) => { const n = Math.max(2, Math.min(9, parseInt(e.target.value || "2", 10))); setTreino({ ...treino, maxSeats: n, bots: Math.min(treino.bots, n - 1) }); }} />
+            </label>
+            <label className="check"><input type="checkbox" checked={treino.fillBots} onChange={(e) => setTreino({ ...treino, fillBots: e.target.checked })} /> Completar a mesa com bots (sempre deixa um lugar livre para amigos)</label>
+            {!treino.fillBots && (
+              <label>Bots ao abrir
+                <input type="number" min={0} max={treino.maxSeats - 1} value={treino.bots} onChange={(e) => setTreino({ ...treino, bots: Math.max(0, Math.min(treino.maxSeats - 1, parseInt(e.target.value || "0", 10))) })} />
+              </label>
+            )}
+            <div className="row">
+              <button className="btn" onClick={() => setTreino(null)}>Cancelar</button>
+              <button className="btn gold" disabled={busy} onClick={criarTreino}>{busy ? "Abrindo…" : "Abrir mesa de treino"}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {askOpen && (
         <div className="modal" onClick={() => setAskOpen(false)}>
           <div className="panel form" onClick={(e) => e.stopPropagation()}>

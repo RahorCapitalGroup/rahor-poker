@@ -31,6 +31,10 @@ export interface ResultView {
   net: number;
   handName?: string;
   bestCards?: string[];
+  /** Explicação curta: "venceu no kicker Rei", "empate: pote dividido". */
+  why?: string;
+  /** Cartas da mão, só de quem mostrou no showdown. */
+  cards?: string[];
 }
 
 export interface TableView {
@@ -44,6 +48,7 @@ export interface TableView {
   maxBuyIn: number;
   /** Mesa de treino (fichas de brincadeira, pode ter bots). */
   practice: boolean;
+  fillBots: boolean;
   actionSeconds: number;
   seats: (SeatView | null)[];
   handNo: number;
@@ -65,6 +70,7 @@ export interface TableView {
     seat: number | null;
     legal: LegalActions | null;
     pendingTopup: number;
+    pendingCashout: number;
   };
   serverTime: number;
 }
@@ -74,21 +80,42 @@ export type TableEvent =
   | { k: "action"; seat: number; nickname: string; type: string; to: number; added: number; auto?: boolean }
   | { k: "street"; street: Street; board: string[] }
   | { k: "results"; results: ResultView[]; showdown: boolean }
+  | { k: "reveal"; allIn: boolean; seats: number[] }
   | { k: "info"; text: string };
+
+/** Mensagem de chat. `voice` é um áudio curto em data URL (some do histórico depois de um tempo). */
+export interface ChatMsg {
+  id: string;
+  playerId: string;
+  nickname: string;
+  avatar: string;
+  text: string;
+  emoji?: boolean;
+  voice?: string;
+  voiceMs?: number;
+  ts: number;
+}
+
+/** Limites do áudio no chat. */
+export const VOICE_MAX_MS = 15_000;
+export const VOICE_MAX_CHARS = 400_000;
 
 export type ServerMsg =
   | { t: "state"; view: TableView }
   | { t: "event"; e: TableEvent }
-  | { t: "chat"; nickname: string; avatar: string; text: string; emoji?: boolean; ts: number }
+  | ({ t: "chat" } & ChatMsg)
+  | { t: "chat_history"; lines: ChatMsg[] }
   | { t: "error"; message: string }
   | { t: "pong" };
 
 export type ClientMsg =
   | { t: "sit"; seat: number; buyIn: number }
   | { t: "topup"; amount: number }
+  | { t: "cashout"; amount: number }
+  | { t: "voice"; data: string; ms: number }
   | { t: "leave" }
   | { t: "sitout"; value: boolean }
-  | { t: "bot"; op: "add" | "remove" }
+  | { t: "bot"; op: "add" | "remove" | "fill"; value?: boolean }
   | { t: "action"; type: ActionType; amount?: number }
   | { t: "chat"; text: string }
   | { t: "emoji"; emoji: string }

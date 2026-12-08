@@ -192,6 +192,42 @@ async function main() {
   }
   ok(`${bots[2].view.handNo} mãos jogadas`);
 
+  // 4b. Chat (com quem mandou), áudio e histórico do chat ao reconectar
+  {
+    const [a, b] = [bots[0], bots[1]];
+    const got = () => b.msgs.filter((m) => m.raw.includes('"t":"chat"')).map((m) => JSON.parse(m.raw));
+    a.ws!.send(JSON.stringify({ t: "chat", text: "oi mesa" }));
+    await waitFor(() => got().some((m) => m.text === "oi mesa" && m.playerId === a.id && m.id), 5000, "chat com playerId");
+    const tiny = "data:audio/webm;codecs=opus;base64," + Buffer.from("x".repeat(300)).toString("base64");
+    await new Promise((r) => setTimeout(r, 900));
+    a.ws!.send(JSON.stringify({ t: "voice", data: tiny, ms: 1200 }));
+    await waitFor(() => got().some((m) => m.voice === tiny && m.playerId === a.id), 5000, "áudio no chat");
+    a.ws!.send(JSON.stringify({ t: "voice", data: "data:text/html;base64,PHNjcmlwdD4=", ms: 1000 }));
+    await waitFor(() => a.msgs.some((m) => m.raw.includes('"t":"error"') && m.raw.includes("udio")), 5000, "áudio inválido recusado");
+    ok("Chat com remetente, áudio entregue e áudio inválido recusado");
+  }
+
+  // 4c. Guardar fichas na carteira sem sair da mesa
+  {
+    const b = bots[3];
+    b.paused = false;
+    const before = (await http("/api/me", { cookie: b.cookie })).data.balance;
+    await waitFor(() => (b.view?.seats[b.view.you.seat]?.stack ?? 0) > 1 && !b.view.you.pendingCashout, 60000, "ter fichas");
+    const stack0 = b.view.seats[b.view.you.seat].stack;
+    const amount = Math.floor(stack0 / 2) || 1;
+    b.ws!.send(JSON.stringify({ t: "cashout", amount: stack0 + 999999 }));
+    await waitFor(() => b.msgs.some((m) => m.raw.includes("disponíveis na mesa")), 5000, "cashout acima do saldo recusado");
+    b.ws!.send(JSON.stringify({ t: "cashout", amount }));
+    let after = before;
+    for (let t = 0; t < 240 && after - before < amount; t++) {
+      await new Promise((r) => setTimeout(r, 500));
+      after = (await http("/api/me", { cookie: b.cookie })).data.balance;
+    }
+    if (b.view.you.seat === null) fail("cashout parcial tirou o jogador da mesa");
+    if (after - before >= amount) ok(`${b.name} guardou ${amount} fichas na carteira (${before} → ${after}) e continua sentado`);
+    else fail(`cashout parcial não chegou na carteira: ${before} → ${after} (esperado +${amount})`);
+  }
+
   // 5. Todos saem
   for (const b of bots) b.paused = true;
   // deixa a mão atual terminar por tempo/auto
@@ -209,7 +245,7 @@ async function main() {
       for (const [h, cards] of q.ownCards) {
         for (const m of p.msgs) {
           if (m.handNo !== h) continue;
-          const shownToAll = m.street === "complete" && wasShown(m.raw, q.id);
+          const shownToAll = (m.street === "complete" && wasShown(m.raw, q.id, q.seat)) || shownInResults(m.raw, q.seat) || (m.street === "showdown" && inShowdown(m.raw, q.id));
           for (const c of cards) {
             if (m.raw.includes(`"${c}"`) && !shownToAll && !onBoard(m.raw, c)) {
               fail(`VAZAMENTO: ${p.name} viu ${c} de ${q.name} na mão ${h} (rua ${m.street})`);
@@ -245,12 +281,37 @@ async function main() {
   process.exit(failures ? 1 : 0);
 }
 
-function wasShown(raw: string, playerId: string): boolean {
+/** Revelação do showdown: só quem continuou na mão (não desistiu) aparece com as cartas. */
+function inShowdown(raw: string, playerId: string): boolean {
+  try {
+    const m = JSON.parse(raw);
+    if (m.t !== "state" || m.view.street !== "showdown") return false;
+    const seat = m.view.seats.find((s: any) => s?.playerId === playerId);
+    if (m.view.seats.some((s: any) => s?.folded && s.cards && s.playerId !== m.view.you.playerId)) return false;
+    return !!seat && seat.inHand && !seat.folded;
+  } catch {
+    return false;
+  }
+}
+
+/** Evento de resultado: as cartas só podem vir de quem mostrou no showdown. */
+function shownInResults(raw: string, seat: number): boolean {
+  try {
+    const m = JSON.parse(raw);
+    if (m.t !== "event" || m.e.k !== "results") return false;
+    if (m.e.results.some((r: any) => r.cards && !r.handName)) return false;
+    return !!m.e.results.find((r: any) => r.seat === seat && r.cards && r.handName);
+  } catch {
+    return false;
+  }
+}
+
+function wasShown(raw: string, playerId: string, fallbackSeat?: number): boolean {
   try {
     const m = JSON.parse(raw);
     if (m.t !== "state") return false;
-    const seat = m.view.seats.find((s: any) => s?.playerId === playerId);
-    return !!seat && !!m.view.lastResults?.find((r: any) => r.seat === seat.seat && r.handName);
+    const seat = m.view.seats.find((s: any) => s?.playerId === playerId)?.seat ?? fallbackSeat;
+    return seat !== undefined && !!m.view.lastResults?.find((r: any) => r.seat === seat && r.handName);
   } catch {
     return false;
   }

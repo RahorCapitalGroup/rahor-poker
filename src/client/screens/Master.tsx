@@ -72,8 +72,23 @@ function useLoad<T>(path: string, key: string): [T[], () => void, string | null]
 function Players() {
   const [rows, load, err] = useLoad<any>("/api/master/players", "players");
   const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const run = async (fn: () => Promise<unknown>, ok: string) => {
-    try { await fn(); setMsg(ok); load(); } catch (e: any) { setMsg(e.message); }
+    setBusy(true);
+    try { await fn(); setMsg(ok); } catch (e: any) { setMsg(e.message); } finally { await load(); setBusy(false); }
+  };
+  /** Dar (+1) ou retirar (−1) fichas da carteira, sempre confirmando o nome e o saldo final. */
+  const moverFichas = (p: any, sinal: 1 | -1) => {
+    const quem = `${p.nickname}${p.arroba ? ` (@${p.arroba})` : ""}`;
+    const v = prompt(sinal > 0 ? `Quantas fichas dar para ${quem}?\nCarteira hoje: ${fmt(p.wallet)}` : `Quantas fichas retirar da carteira de ${quem}?\nCarteira hoje: ${fmt(p.wallet)}`, sinal > 0 ? "1000" : "");
+    const n = v ? parseInt(v.replace(/\D/g, ""), 10) : NaN;
+    if (!(n > 0)) return;
+    if (sinal < 0 && n > p.wallet) { setMsg(`${p.nickname} só tem ${fmt(p.wallet)} na carteira.`); return; }
+    const depois = p.wallet + sinal * n;
+    if (!confirm(`Confirmar: ${sinal > 0 ? "DAR" : "RETIRAR"} ${fmt(n)} fichas ${sinal > 0 ? "para" : "de"} ${quem}?\n\nCarteira: ${fmt(p.wallet)} → ${fmt(depois)}`)) return;
+    const reason = sinal > 0 ? "Fichas do Master" : "Retirada do Master";
+    run(() => api("/api/master/chips", { body: { playerId: p.id, nickname: p.nickname, amount: sinal * n, reason } }),
+      `${sinal > 0 ? "+" : "−"}${fmt(n)} ${sinal > 0 ? "para" : "de"} ${quem}. Carteira agora: ${fmt(depois)}`);
   };
   return (
     <div className="list">
@@ -86,22 +101,14 @@ function Players() {
               <small>18+: {{ declarado: "declarado no convite", nao_verificado: "não enviado", pendente: "aguardando conferência", verificado: `verificado (${p.idade_metodo === "receita" ? "Receita" : "Master"})`, recusado: "recusado" }[p.idade_status as string] ?? p.idade_status}{p.cpf_final ? ` · CPF final ${p.cpf_final}` : ""}</small>
               {p.idade_status === "pendente" && <small className="ok">Nome: {p.nome_completo} · Nascimento: {p.nascimento?.split("-").reverse().join("/")}</small>}
             </div>
-            <div className="right"><small>Carteira</small><b>{fmt(p.wallet)}</b>{p.at_tables ? <small>+ {fmt(p.at_tables)} na mesa</small> : null}</div>
+            <div className="right"><small>Carteira</small><b>{fmt(p.wallet)}</b>{p.at_tables ? <small>+ {fmt(p.at_tables)} na mesa</small> : null}<small>Total: {fmt(p.wallet + p.at_tables)}</small></div>
           </div>
           <div className="row wrap">
             {p.status !== "active" && p.idade_status !== "nao_verificado" && p.idade_status !== "recusado" && <button className="btn sm gold" onClick={() => run(() => api(`/api/master/players/${p.id}/approve`, { body: {} }), `${p.nickname} aprovado`)}>{p.idade_status === "pendente" ? "Confirmar 18+ e aprovar" : "Aprovar"}</button>}
             {p.idade_status === "pendente" && <button className="btn sm" onClick={() => run(() => api(`/api/master/players/${p.id}/reject-age`, { body: {} }), "Verificação recusada")}>Recusar</button>}
             {p.status === "active" && <>
-              <button className="btn sm gold" onClick={() => {
-                const v = prompt(`Dar fichas para ${p.nickname}:`, "1000");
-                const n = v ? parseInt(v, 10) : NaN;
-                if (n > 0) { const reason = prompt("Motivo:", "Fichas do Master") ?? "Fichas do Master"; run(() => api("/api/master/chips", { body: { playerId: p.id, amount: n, reason } }), `+${n} para ${p.nickname}`); }
-              }}>+ Fichas</button>
-              <button className="btn sm" onClick={() => {
-                const v = prompt(`Retirar fichas da carteira de ${p.nickname} (saldo ${p.wallet}):`, "");
-                const n = v ? parseInt(v, 10) : NaN;
-                if (n > 0) { const reason = prompt("Motivo:", "Retirada do Master") ?? "Retirada do Master"; run(() => api("/api/master/chips", { body: { playerId: p.id, amount: -n, reason } }), `-${n} de ${p.nickname}`); }
-              }}>− Fichas</button>
+              <button className="btn sm gold" disabled={busy} onClick={() => moverFichas(p, +1)}>+ Fichas</button>
+              <button className="btn sm" disabled={busy} onClick={() => moverFichas(p, -1)}>− Fichas</button>
               <button className="btn sm" onClick={() => {
                 const pin = prompt(`Novo PIN para ${p.nickname} (4-6 números):`);
                 if (pin) run(() => api(`/api/master/players/${p.id}/reset-pin`, { body: { pin } }), "PIN redefinido");
@@ -182,7 +189,7 @@ function Recharges() {
 
 function Tables() {
   const [rows, load] = useLoad<any>("/api/master/tables", "tables");
-  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3 });
+  const [f, setF] = useState({ name: "Mesa Principal", smallBlind: 5, bigBlind: 10, maxSeats: 9, actionSeconds: 30, timeBankSeconds: 60, minBuyIn: 200, maxBuyIn: 1000, practice: false, bots: 3, fillBots: false });
   const [err, setErr] = useState<string | null>(null);
   const num = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: parseInt(e.target.value || "0", 10) });
   return (
@@ -207,6 +214,9 @@ function Tables() {
           <label>Banco de tempo (s)<input type="number" value={f.timeBankSeconds} onChange={num("timeBankSeconds")} /></label>
         </div>
         <label className="check"><input type="checkbox" checked={f.practice} onChange={(e) => setF({ ...f, practice: e.target.checked, name: e.target.checked && f.name === "Mesa Principal" ? "Treino com Bots" : f.name })} /> Mesa de treino com bots (fichas de brincadeira, não mexe na carteira)</label>
+        {f.practice && (
+          <label className="check"><input type="checkbox" checked={f.fillBots} onChange={(e) => setF({ ...f, fillBots: e.target.checked })} /> Completar a mesa com bots (deixa sempre um lugar livre)</label>
+        )}
         {f.practice && (
           <label>Bots ao abrir (o jogador pode pôr ou tirar bots na mesa)<input type="number" min={0} max={f.maxSeats - 1} value={f.bots} onChange={num("bots")} /></label>
         )}
