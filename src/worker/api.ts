@@ -3,6 +3,8 @@ import { hashPin, inviteCode, randomId, signToken, timingSafeEqual, verifyToken 
 import { authorizeMaster, checkMasterPassword } from "./access";
 import { HttpError, body, cookie, int, json, setCookie, str } from "./http";
 import { balance, grant } from "./ledger";
+import { origemPassaporte, passaporteAtivo, validarBilhete } from "./passaporte";
+import { consultaOficialAtiva, consultarSerpro, cpfHash, cpfValido, idade, nomeConfere, soDigitos } from "./cpf";
 
 const SESSION_DAYS = 30;
 const MAX_PIN_ATTEMPTS = 5;
@@ -85,6 +87,7 @@ route("POST", "/api/auth/register", async (req, env) => {
   const nickname = validNick(b.nickname);
   const pin = validPin(b.pin);
   const avatar = AVATARS.includes(b.avatar as string) ? (b.avatar as string) : AVATARS[0];
+  if (b.maior !== true) throw new HttpError(400, "O Rahor Poker é só para maiores de 18 anos");
   const now = Date.now();
   const inv = await env.DB.prepare("SELECT * FROM invites WHERE code=?").bind(code).first<{ uses: number; max_uses: number; expires_at: number; revoked: number }>();
   if (!inv || inv.revoked || inv.expires_at < now || inv.uses >= inv.max_uses) throw new HttpError(400, "Convite inválido ou expirado");
@@ -135,6 +138,99 @@ route("POST", "/api/auth/login", async (req, env) => {
 route("POST", "/api/auth/logout", async (req) => json({ ok: true }, 200, { "Set-Cookie": setCookie("rp_session", "", 0, isSecure(req)) }));
 
 route("GET", "/api/avatars", async () => json({ avatars: AVATARS }));
+
+// ---------- Passaporte Rahor + maioridade ----------
+
+const PRE_SECRET = (env: Env) => env.SESSION_SECRET + ":pre";
+
+route("GET", "/api/auth/config", async (_req, env) =>
+  json({ passaporte: passaporteAtivo(env), origem: origemPassaporte(env), consultaOficial: consultaOficialAtiva(env) }),
+);
+
+async function preSession(req: Request, env: Env): Promise<PlayerRow & Record<string, unknown>> {
+  const tok = cookie(req, "rp_pre");
+  const s = tok ? await verifyToken<{ pid: string }>(tok, PRE_SECRET(env)) : null;
+  if (!s) throw new HttpError(401, "Entre com o Passaporte de novo");
+  const p = await env.DB.prepare("SELECT * FROM players WHERE id=?").bind(s.pid).first<PlayerRow & Record<string, unknown>>();
+  if (!p || p.status === "removed") throw new HttpError(403, "Acesso removido");
+  return p;
+}
+
+async function finishLogin(req: Request, env: Env, p: PlayerRow & Record<string, unknown>): Promise<Response> {
+  if (p.status === "active" && (p.idade_status === "verificado" || p.idade_status === "declarado")) {
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: [["Content-Type", "application/json"], ["Set-Cookie", await issueSession(req, env, p)], ["Set-Cookie", setCookie("rp_pre", "", 0, isSecure(req))]],
+    });
+  }
+  const pre = await signToken({ pid: p.id, exp: Date.now() + 30 * 60_000 }, PRE_SECRET(env));
+  return json({ ok: false, etapa: "idade", idade: p.idade_status, arroba: p.arroba }, 200, { "Set-Cookie": setCookie("rp_pre", pre, 1800, isSecure(req)) });
+}
+
+route("POST", "/api/auth/passaporte", async (req, env) => {
+  if (!passaporteAtivo(env)) throw new HttpError(503, "Login pelo Passaporte ainda não configurado");
+  const b = await body(req);
+  const t = await validarBilhete(String(b.ticket ?? ""), env);
+  if (!t) throw new HttpError(401, "Bilhete do Passaporte inválido ou vencido");
+  // Bilhete de uso único
+  await env.DB.prepare("DELETE FROM passaporte_bilhetes WHERE exp < ?").bind(Math.floor(Date.now() / 1000)).run();
+  const used = await env.DB.prepare("INSERT OR IGNORE INTO passaporte_bilhetes (jti, exp) VALUES (?,?)").bind(t.jti, t.exp).run();
+  if ((used.meta.changes ?? 0) !== 1) throw new HttpError(401, "Bilhete já usado");
+  let p = await env.DB.prepare("SELECT * FROM players WHERE passaporte_id=?").bind(t.sub).first<PlayerRow & Record<string, unknown>>();
+  if (p && p.status === "removed") throw new HttpError(403, "Acesso removido pelo Master Supreme");
+  if (!p) {
+    // Apelido = @ do Passaporte (com sufixo se já existir alguém com esse apelido por convite).
+    let nick = t.u.slice(0, 16);
+    for (let i = 2; await env.DB.prepare("SELECT 1 FROM players WHERE nickname=?").bind(nick).first(); i++) nick = `${t.u.slice(0, 13)}${i}`;
+    const id = randomId();
+    await env.DB.prepare(
+      "INSERT INTO players (id,nickname,avatar,pin_hash,pin_salt,status,passaporte_id,arroba,idade_status,created_at) VALUES (?,?,?,'','', 'pending',?,?,'nao_verificado',?)",
+    ).bind(id, nick, "♠", t.sub, t.u, Date.now()).run();
+    p = (await env.DB.prepare("SELECT * FROM players WHERE id=?").bind(id).first<PlayerRow & Record<string, unknown>>())!;
+  } else if (p.arroba !== t.u) {
+    await env.DB.prepare("UPDATE players SET arroba=? WHERE id=?").bind(t.u, p.id).run(); // @ trocado no Passaporte
+  }
+  return finishLogin(req, env, p);
+});
+
+route("GET", "/api/idade", async (req, env) => {
+  const p = await preSession(req, env);
+  return json({ arroba: p.arroba, idade: p.idade_status, consultaOficial: consultaOficialAtiva(env) });
+});
+
+route("POST", "/api/idade", async (req, env) => {
+  const p = await preSession(req, env);
+  if (p.idade_status === "verificado") return finishLogin(req, env, p);
+  if (p.idade_status === "recusado") throw new HttpError(403, "Verificação recusada. Fale com o Master Supreme.");
+  const b = await body(req);
+  if (b.declaro !== true) throw new HttpError(400, "Confirme a declaração");
+  const nome = str(b.nome, "Nome completo", 5, 120);
+  const cpf = soDigitos(String(b.cpf ?? ""));
+  if (!cpfValido(cpf)) throw new HttpError(400, "CPF inválido");
+  const nasc = String(b.nascimento ?? "");
+  const anos = idade(nasc);
+  if (anos === null) throw new HttpError(400, "Data de nascimento inválida");
+  if (anos < 18) throw new HttpError(403, "O Rahor Poker é só para maiores de 18 anos");
+  const hash = await cpfHash(cpf, env);
+  const dono = await env.DB.prepare("SELECT id FROM players WHERE cpf_hash=? AND id!=?").bind(hash, p.id).first();
+  if (dono) throw new HttpError(409, "Este CPF já está ligado a outra conta");
+
+  if (consultaOficialAtiva(env)) {
+    const c = await consultarSerpro(cpf, env);
+    if (!c.ok) throw new HttpError(503, c.erro + ". Tente de novo em instantes.");
+    const confere = c.regular && c.nascimento === nasc && nomeConfere(nome, c.nome) && (idade(c.nascimento) ?? 0) >= 18;
+    if (!confere) throw new HttpError(403, "Os dados não conferem com a Receita Federal");
+    await env.DB.prepare(
+      "UPDATE players SET cpf_hash=?, cpf_final=?, idade_status='verificado', idade_metodo='receita', idade_verificada_em=?, status='active', nome_completo=NULL, nascimento=NULL WHERE id=?",
+    ).bind(hash, cpf.slice(-2), Date.now(), p.id).run();
+    const fresh = (await env.DB.prepare("SELECT * FROM players WHERE id=?").bind(p.id).first<PlayerRow & Record<string, unknown>>())!;
+    return finishLogin(req, env, fresh);
+  }
+  // Sem consulta oficial: o Master confere (ex.: vendo um documento) e aprova no painel.
+  await env.DB.prepare(
+    "UPDATE players SET cpf_hash=?, cpf_final=?, nome_completo=?, nascimento=?, idade_status='pendente', status='pending' WHERE id=?",
+  ).bind(hash, cpf.slice(-2), nome, nasc, p.id).run();
+  return json({ ok: false, etapa: "aguardando", message: "Dados enviados. O Master Supreme confere e libera o seu acesso." });
+});
 
 // ---------- Jogador ----------
 
@@ -261,7 +357,8 @@ route("GET", "/api/master/whoami", async (req, env) => {
 route("GET", "/api/master/players", async (req, env) => {
   await requireMaster(req, env);
   const rows = await env.DB.prepare(
-    `SELECT p.id, p.nickname, p.avatar, p.status, p.invite_code, p.created_at,
+    `SELECT p.id, p.nickname, p.avatar, p.status, p.invite_code, p.created_at, p.arroba, p.idade_status, p.idade_metodo,
+       p.cpf_final, p.nome_completo, p.nascimento,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account='wallet'),0) AS wallet,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account LIKE 'table:%'),0) AS at_tables
      FROM players p ORDER BY p.status='pending' DESC, p.nickname`,
@@ -271,8 +368,21 @@ route("GET", "/api/master/players", async (req, env) => {
 
 route("POST", "/api/master/players/:id/approve", async (req, env, [id]) => {
   await requireMaster(req, env);
-  const r = await env.DB.prepare("UPDATE players SET status='active' WHERE id=? AND status!='active'").bind(id).run();
+  const r = await env.DB.prepare(
+    `UPDATE players SET status='active',
+       idade_status=CASE WHEN idade_status='pendente' THEN 'verificado' ELSE idade_status END,
+       idade_metodo=CASE WHEN idade_status='pendente' THEN 'master' ELSE idade_metodo END,
+       idade_verificada_em=CASE WHEN idade_status='pendente' THEN ? ELSE idade_verificada_em END,
+       nome_completo=NULL, nascimento=NULL
+     WHERE id=? AND status!='active'`,
+  ).bind(Date.now(), id).run();
   return json({ ok: (r.meta.changes ?? 0) > 0 });
+});
+
+route("POST", "/api/master/players/:id/reject-age", async (req, env, [id]) => {
+  await requireMaster(req, env);
+  await env.DB.prepare("UPDATE players SET idade_status='recusado', nome_completo=NULL, nascimento=NULL WHERE id=?").bind(id).run();
+  return json({ ok: true });
 });
 
 route("POST", "/api/master/players/:id/remove", async (req, env, [id]) => {

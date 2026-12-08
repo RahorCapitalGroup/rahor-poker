@@ -107,7 +107,7 @@ async function main() {
   const code = inv.data.code;
   for (let i = 0; i < N; i++) {
     const name = `bot${run}${i}`;
-    const reg = await http("/api/auth/register", { body: { code, nickname: name, pin: "1234", avatar: "🎲" } });
+    const reg = await http("/api/auth/register", { body: { code, nickname: name, pin: "1234", avatar: "🎲", maior: true } });
     if (reg.status !== 200) throw new Error("registro: " + JSON.stringify(reg.data));
     const pending = await http("/api/auth/login", { body: { nickname: name, pin: "1234" } });
     if (pending.status !== 403) fail("login antes da aprovação deveria ser negado");

@@ -242,3 +242,7 @@ small { display: block; color: var(--muted); font-size: 12px; }
 .portrait .seat { width: 80px; }
 .portrait .plate { min-width: 80px; }
 .portrait .pinfo b { max-width: 50px; }
+
+.btn.big { padding: 15px; font-size: 16px; }
+.form label.check { flex-direction: row; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; }
+.form label.check input { margin-top: 2px; }

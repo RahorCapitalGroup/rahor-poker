@@ -33,7 +33,15 @@ for (let i = 0; i < 3; i++) {
   await page.goto(`${BASE}/?convite=${code}`);
   await page.getByLabel("Apelido").fill(nick);
   await page.getByLabel(/PIN/).fill("4321");
-  if (i === 0) await page.screenshot({ path: `${OUT}/entrada.png` });
+  if (i === 0) {
+    await page.screenshot({ path: `${OUT}/entrada-convite.png` });
+    const p2 = await ctx.newPage();
+    await p2.goto(BASE + "/");
+    await p2.waitForTimeout(500);
+    await p2.screenshot({ path: `${OUT}/entrada.png` });
+    await p2.close();
+  }
+  await page.getByLabel(/18 anos/).check();
   await page.getByRole("button", { name: "Pedir entrada" }).click();
   await page.getByText(/Aguarde o Master/).waitFor();
   players.push({ ctx, page, nick, frames: [] });
@@ -54,9 +62,11 @@ for (const [i, p] of players.entries()) {
   if (!list.find((x) => x.nickname === p.nick)) continue;
   p.ok = true;
   p.page.on("websocket", (ws) => ws.on("framereceived", (f) => p.frames.push(String(f.payload))));
+  const pinLink = p.page.getByRole("button", { name: "Tenho convite e PIN" });
+  if (await pinLink.isVisible().catch(() => false)) await pinLink.click();
   await p.page.getByLabel("Apelido").fill(p.nick);
   await p.page.getByLabel(/PIN/).fill("4321");
-  await p.page.locator("button.btn.gold").click();
+  await p.page.locator("form button.btn.gold").click();
   await p.page.getByText("Carteira").waitFor();
   if (i === 0) await p.page.screenshot({ path: `${OUT}/lobby.png` });
   await p.page.getByText(`Mesa UI ${run}`).click();

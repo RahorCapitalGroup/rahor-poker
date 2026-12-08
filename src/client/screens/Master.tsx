@@ -76,11 +76,15 @@ function Players() {
       {rows.map((p) => (
         <div key={p.id} className="panel player-card">
           <div className="row between">
-            <div><b>{p.avatar} {p.nickname}</b><small className={`status ${p.status}`}>{{ pending: "aguardando aprovação", active: "ativo", removed: "removido" }[p.status as string]}</small></div>
+            <div><b>{p.avatar} {p.nickname}</b>{p.arroba && <small>Passaporte @{p.arroba}</small>}<small className={`status ${p.status}`}>{{ pending: "aguardando aprovação", active: "ativo", removed: "removido" }[p.status as string]}</small>
+              <small>18+: {{ declarado: "declarado no convite", nao_verificado: "não enviado", pendente: "aguardando conferência", verificado: `verificado (${p.idade_metodo === "receita" ? "Receita" : "Master"})`, recusado: "recusado" }[p.idade_status as string] ?? p.idade_status}{p.cpf_final ? ` · CPF final ${p.cpf_final}` : ""}</small>
+              {p.idade_status === "pendente" && <small className="ok">Nome: {p.nome_completo} · Nascimento: {p.nascimento?.split("-").reverse().join("/")}</small>}
+            </div>
             <div className="right"><small>Carteira</small><b>{fmt(p.wallet)}</b>{p.at_tables ? <small>+ {fmt(p.at_tables)} na mesa</small> : null}</div>
           </div>
           <div className="row wrap">
-            {p.status !== "active" && <button className="btn sm gold" onClick={() => run(() => api(`/api/master/players/${p.id}/approve`, { body: {} }), `${p.nickname} aprovado`)}>Aprovar</button>}
+            {p.status !== "active" && p.idade_status !== "nao_verificado" && p.idade_status !== "recusado" && <button className="btn sm gold" onClick={() => run(() => api(`/api/master/players/${p.id}/approve`, { body: {} }), `${p.nickname} aprovado`)}>{p.idade_status === "pendente" ? "Confirmar 18+ e aprovar" : "Aprovar"}</button>}
+            {p.idade_status === "pendente" && <button className="btn sm" onClick={() => run(() => api(`/api/master/players/${p.id}/reject-age`, { body: {} }), "Verificação recusada")}>Recusar</button>}
             {p.status === "active" && <>
               <button className="btn sm gold" onClick={() => {
                 const v = prompt(`Dar fichas para ${p.nickname}:`, "1000");

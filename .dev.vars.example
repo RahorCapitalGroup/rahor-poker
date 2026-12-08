@@ -1,3 +1,5 @@
 # Copie para .dev.vars (só desenvolvimento local; nunca publique)
 SESSION_SECRET=troque-por-uma-string-aleatoria-de-32+-caracteres
 DEV_MODE=1
+CPF_PEPPER=dev-pepper
+# PASSAPORTE_CHAVE_PUBLICA={"kty":"EC",...}  (chave pública de TESTE)

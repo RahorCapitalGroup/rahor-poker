@@ -12,6 +12,16 @@ export interface Env {
   MASTER_EMAILS?: string;
   /** Senha de contingência do painel enquanto o Access não estiver configurado. */
   MASTER_PASSWORD?: string;
+  /** Passaporte Rahor: chave PÚBLICA (JWK, ECDSA P-256) que valida os bilhetes do poker. */
+  PASSAPORTE_CHAVE_PUBLICA?: string;
+  /** Origem do Passaporte (padrão https://rahorgroup.com). */
+  PASSAPORTE_ORIGEM?: string;
+  /** Segredo para o HMAC do CPF (impede contas repetidas sem guardar o CPF). */
+  CPF_PEPPER?: string;
+  /** Consulta oficial de CPF (SERPRO). Sem isso, a maioridade é conferida pelo Master. */
+  SERPRO_CONSUMER_KEY?: string;
+  SERPRO_CONSUMER_SECRET?: string;
+  SERPRO_BASE_URL?: string;
   /** Só em desenvolvimento local (.dev.vars). Nunca em produção. */
   DEV_MODE?: string;
 }
