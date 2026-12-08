@@ -248,3 +248,5 @@ small { display: block; color: var(--muted); font-size: 12px; }
 .form label.check input { margin-top: 2px; }
 
 .tag-treino { margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #05070B; background: #F3E5AB; vertical-align: middle; }
+.arroba-pop { max-width: 360px; text-align: center; align-items: center; }
+.arroba-pop h2 { margin: 6px 0 0; color: var(--gold); }
