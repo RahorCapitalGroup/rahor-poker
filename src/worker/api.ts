@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { validPcts } from "../engine/tournament";
 import { hashPin, inviteCode, randomId, signToken, timingSafeEqual, verifyToken } from "./crypto";
 import { authorizeMaster, checkMasterPassword } from "./access";
 import { HttpError, body, cookie, int, json, setCookie, str } from "./http";
@@ -281,8 +282,8 @@ route("GET", "/api/tables", async (req, env) => {
   const rows = await env.DB.prepare("SELECT * FROM poker_tables WHERE status!='closed' ORDER BY created_at").all<Record<string, unknown>>();
   const tables = await Promise.all(
     rows.results.map(async (t) => {
-      const s = await tableCall<{ seated: number; handNo: number }>(env, t.id as string, "summary").catch(() => ({ seated: 0, handNo: 0 }));
-      return { ...t, seated: s.seated };
+      const s = await tableCall<{ seated: number; handNo: number; tour?: unknown }>(env, t.id as string, "summary").catch(() => ({ seated: 0, handNo: 0, tour: null }));
+      return { ...t, seated: s.seated, tour: s.tour ?? null };
     }),
   );
   return json({ tables });
@@ -375,7 +376,7 @@ route("GET", "/api/master/players", async (req, env) => {
        p.cpf_final, p.nome_completo, p.nascimento,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account='wallet'),0) AS wallet,
        COALESCE((SELECT SUM(delta) FROM ledger l WHERE l.player_id=p.id AND l.account LIKE 'table:%'),0) AS at_tables
-     FROM players p WHERE p.id != 'bots' ORDER BY p.created_at, p.id`, // ordem fixa: aprovar não muda a posição dos cards
+     FROM players p WHERE p.id NOT IN ('bots','rahor') ORDER BY p.created_at, p.id`, // ordem fixa: aprovar não muda a posição dos cards
   ).all();
   return json({ players: rows.results });
 });
@@ -520,23 +521,45 @@ route("POST", "/api/master/tables", async (req, env) => {
   const practice = b.practice === true;
   const bots = practice ? int(b.bots ?? 0, "Bots", 0, maxSeats - 1) : 0;
   // Mesa valendo com bots: só se o Master permitir; as fichas deles vêm da Banca dos bots.
-  const allowBots = !practice && b.allowBots === true;
+  // Torneio: inscrição (fichas da carteira), fichas iniciais, subida de blinds e divisão do prêmio.
+  let tournament: { buyIn: number; startingStack: number; levelMinutes: number; baseSmall: number; baseBig: number; pcts: number[] } | null = null;
+  if (b.tournament && typeof b.tournament === "object" && !practice) {
+    const t = b.tournament as Record<string, unknown>;
+    const pcts = validPcts(t.pcts);
+    if (!pcts) throw new HttpError(400, "Premiação inválida: percentuais inteiros somando no máximo 100");
+    tournament = {
+      buyIn: int(t.buyIn, "Inscrição", 1, 100_000_000),
+      startingStack: int(t.startingStack, "Fichas iniciais", bigBlind * 10, 100_000_000),
+      levelMinutes: int(t.levelMinutes ?? 5, "Minutos por nível", 1, 60),
+      baseSmall: smallBlind, baseBig: bigBlind, pcts,
+    };
+  }
+  const allowBots = !practice && !tournament && b.allowBots === true;
   const fillBots = (practice || allowBots) && b.fillBots === true;
-  const id = await createTable(env, { name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots, fillBots, allowBots, ownerId: null });
+  const id = await createTable(env, { name, smallBlind, bigBlind, maxSeats, actionSeconds, timeBankSeconds, minBuyIn, maxBuyIn, practice, bots, fillBots, allowBots, ownerId: null, tournament });
   return json({ ok: true, id });
 });
 
 async function createTable(env: Env, t: {
   name: string; smallBlind: number; bigBlind: number; maxSeats: number; actionSeconds: number; timeBankSeconds: number;
   minBuyIn: number; maxBuyIn: number; practice: boolean; bots: number; fillBots: boolean; allowBots?: boolean; ownerId: string | null;
+  tournament?: unknown;
 }): Promise<string> {
   const id = randomId(9);
   await env.DB.prepare(
-    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots,fill_bots,owner_id,allow_bots) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?)",
-  ).bind(id, t.name, t.smallBlind, t.bigBlind, t.maxSeats, t.actionSeconds, t.timeBankSeconds, t.minBuyIn, t.maxBuyIn, Date.now(), t.practice ? 1 : 0, t.bots, t.fillBots ? 1 : 0, t.ownerId, t.allowBots ? 1 : 0).run();
+    "INSERT INTO poker_tables (id,name,small_blind,big_blind,max_seats,action_seconds,time_bank_seconds,min_buyin,max_buyin,status,created_at,practice,bots,fill_bots,owner_id,allow_bots,tournament) VALUES (?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?)",
+  ).bind(id, t.name, t.smallBlind, t.bigBlind, t.maxSeats, t.actionSeconds, t.timeBankSeconds, t.minBuyIn, t.maxBuyIn, Date.now(), t.practice ? 1 : 0, t.bots, t.fillBots ? 1 : 0, t.ownerId, t.allowBots ? 1 : 0, t.tournament ? JSON.stringify(t.tournament) : null).run();
   await tableCall(env, id, "init", { id, ...t, allowBots: !!t.allowBots });
   return id;
 }
+
+// Ticket de torneio (comprado do lobby ou da mesa): o valor sai da carteira e fica na mesa até a premiação.
+route("POST", "/api/tables/:id/ticket", async (req, env, [id]) => {
+  const p = await requirePlayer(req, env);
+  const b = await body(req);
+  await tableCall(env, id, "ticket", { playerId: p.id, nickname: p.nickname, avatar: p.avatar, op: b.op === "refund" ? "refund" : "buy" });
+  return json({ ok: true });
+});
 
 // Qualquer jogador pode abrir a própria mesa de treino: fichas de brincadeira, nada sai da carteira.
 route("POST", "/api/tables/practice", async (req, env) => {
@@ -567,6 +590,10 @@ route("GET", "/api/master/tables/:id/debug", async (req, env, [id]) => {
 
 route("POST", "/api/master/tables/:id/:op", async (req, env, [id, op]) => {
   await requireMaster(req, env);
+  if (op === "start") {
+    await tableCall(env, id, "tour_start", {});
+    return json({ ok: true });
+  }
   if (!["pause", "resume", "close"].includes(op)) throw new HttpError(404, "Rota");
   const status = op === "pause" ? "paused" : op === "resume" ? "open" : "closed";
   await tableCall(env, id, op, {});
@@ -580,7 +607,8 @@ route("GET", "/api/master/bots-bank", async (req, env) => {
   const r = await env.DB.prepare(
     "SELECT COALESCE(SUM(CASE WHEN account='wallet' THEN delta END),0) AS wallet, COALESCE(SUM(CASE WHEN account LIKE 'table:%' THEN delta END),0) AS tables FROM ledger WHERE player_id='bots'",
   ).first<{ wallet: number; tables: number }>();
-  return json({ wallet: r?.wallet ?? 0, atTables: r?.tables ?? 0 });
+  const house = await env.DB.prepare("SELECT COALESCE(SUM(delta),0) AS b FROM ledger WHERE player_id='rahor' AND account='wallet'").first<{ b: number }>();
+  return json({ wallet: r?.wallet ?? 0, atTables: r?.tables ?? 0, house: house?.b ?? 0 });
 });
 
 route("POST", "/api/master/bots-bank", async (req, env) => {
