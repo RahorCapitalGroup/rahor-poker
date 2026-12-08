@@ -1,0 +1,337 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SeatView, TableEvent, TableView } from "../../shared/protocol";
+import { EMOJIS } from "../../shared/protocol";
+import { PlayingCard } from "../components/Card";
+import { fmt } from "../lib/api";
+import { setPrefs, usePrefs } from "../lib/prefs";
+import { sfx, unlockAudio } from "../lib/sound";
+import { useTable } from "../lib/useTable";
+import { actionPhrase, say, STREET_PT } from "../lib/voice";
+import type { Me } from "../App";
+
+const ACTION_PT: Record<string, string> = { fold: "Desistiu", check: "Passou", call: "Pagou", bet: "Apostou", raise: "Aumentou", allin: "ALL-IN", sb: "Small blind", bb: "Big blind" };
+
+/** Posição de cada lugar no oval, girando para que o meu fique embaixo. */
+function seatPos(seat: number, max: number, mySeat: number | null, portrait: boolean) {
+  const rel = (seat - (mySeat ?? 0) + max) % max;
+  const angle = Math.PI / 2 + (rel / max) * Math.PI * 2;
+  const rx = portrait ? 40 : 45;
+  const ry = portrait ? 43 : 38;
+  return { left: `${50 + rx * Math.cos(angle)}%`, top: `${50 + ry * Math.sin(angle)}%` };
+}
+
+export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me; go: (p: string) => void; refreshMe: () => void }) {
+  const prefs = usePrefs();
+  const [log, setLog] = useState<string[]>([]);
+  const [flash, setFlash] = useState<Record<number, string>>({});
+  const [winners, setWinners] = useState<Set<number>>(new Set());
+  const [dealKey, setDealKey] = useState(0);
+  const viewRef = useRef<TableView | null>(null);
+
+  const onEvent = useCallback((e: TableEvent) => {
+    const v = viewRef.current;
+    switch (e.k) {
+      case "hand_start":
+        setWinners(new Set());
+        setFlash({});
+        setDealKey((k) => k + 1);
+        sfx.deal();
+        setLog((l) => [...l.slice(-40), `— Mão #${e.handNo} —`]);
+        break;
+      case "action": {
+        const label = ACTION_PT[e.type] ?? e.type;
+        setFlash((f) => ({ ...f, [e.seat]: e.type === "fold" || e.type === "check" ? label : `${label} ${fmt(e.to)}` }));
+        setTimeout(() => setFlash((f) => { const n = { ...f }; delete n[e.seat]; return n; }), 1800);
+        if (e.type === "fold") sfx.fold();
+        else if (e.type === "check") sfx.check();
+        else sfx.chip();
+        if (e.type !== "sb" && e.type !== "bb") {
+          const p = actionPhrase(e.nickname, e.type, e.to);
+          if (p) say(p);
+        }
+        setLog((l) => [...l.slice(-40), `${e.nickname}: ${label}${e.added ? ` ${fmt(e.to)}` : ""}${e.auto ? " (auto)" : ""}`]);
+        break;
+      }
+      case "street":
+        sfx.deal();
+        say(STREET_PT[e.street] ?? e.street);
+        setLog((l) => [...l.slice(-40), `${STREET_PT[e.street]}: ${e.board.join(" ")}`]);
+        break;
+      case "results": {
+        const w = e.results.filter((r) => r.won > 0);
+        setWinners(new Set(w.map((r) => r.seat)));
+        if (w.some((r) => r.seat === v?.you.seat)) sfx.win();
+        for (const r of w) {
+          say(`${r.nickname} leva ${r.won}${r.handName ? ` com ${r.handName}` : ""}`);
+          setLog((l) => [...l.slice(-40), `🏆 ${r.nickname} leva ${fmt(r.won)}${r.handName ? ` (${r.handName})` : ""}`]);
+        }
+        setTimeout(refreshMe, 1500);
+        break;
+      }
+      case "info":
+        setLog((l) => [...l.slice(-40), e.text]);
+        break;
+    }
+  }, [refreshMe]);
+
+  const { view, connected, error, chat, send, fatal, serverOffset } = useTable(tableId, onEvent);
+  viewRef.current = view;
+
+  // Guarda as próprias cartas localmente para o histórico (o servidor só guarda as mostradas).
+  useEffect(() => {
+    if (!view || view.you.seat === null) return;
+    const mine = view.seats[view.you.seat];
+    if (mine?.cards && view.handNo) localStorage.setItem(`rp_cards_${view.tableId}-${view.handNo}`, JSON.stringify(mine.cards));
+  }, [view]);
+
+  // Aviso de vez
+  const myTurn = !!view && view.toAct !== null && view.toAct === view.you.seat;
+  useEffect(() => {
+    if (myTurn) {
+      sfx.turn();
+      if (navigator.vibrate) navigator.vibrate(80);
+    }
+  }, [myTurn, view?.handNo]);
+
+  const [portrait, setPortrait] = useState(() => innerHeight > innerWidth);
+  useEffect(() => {
+    const f = () => setPortrait(innerHeight > innerWidth);
+    addEventListener("resize", f);
+    return () => removeEventListener("resize", f);
+  }, []);
+
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() + serverOffset.current), 200);
+    return () => clearInterval(t);
+  }, [serverOffset]);
+
+  if (fatal) return <div className="screen center"><p className="err">{fatal}</p><button className="btn" onClick={() => go("/")}>Voltar</button></div>;
+  if (!view) return <div className="screen center"><div className="spinner" /><p className="muted">Conectando à mesa…</p></div>;
+
+  const mySeat = view.you.seat;
+  const me_ = mySeat !== null ? view.seats[mySeat] : null;
+  const winnerCards = new Set((view.lastResults ?? []).filter((r) => r.won > 0).flatMap((r) => r.bestCards ?? []));
+
+  return (
+    <div className={`screen table-screen ${portrait ? "portrait" : "landscape"}`} onClick={unlockAudio}>
+      <header className="table-top">
+        <button className="btn sm" onClick={() => go("/")}>‹ Lobby</button>
+        <div className="table-title">
+          <b>{view.name}</b>
+          <small>Blinds {fmt(view.smallBlind)}/{fmt(view.bigBlind)} · Mão #{view.handNo}{view.status === "paused" ? " · PAUSADA" : ""}</small>
+        </div>
+        <div className="top-icons">
+          <button className="icon" title="Som" onClick={() => setPrefs({ sound: !prefs.sound })}>{prefs.sound ? "🔊" : "🔇"}</button>
+          <button className="icon" title="Voz" onClick={() => setPrefs({ voice: !prefs.voice })}>{prefs.voice ? "🗣️" : "🤐"}</button>
+          <span className={`dot ${connected ? "on" : ""}`} title={connected ? "Conectado" : "Reconectando"} />
+        </div>
+      </header>
+
+      <div className="felt-wrap">
+        <div className="felt">
+          <div className="felt-logo"><img src="/icon.svg" alt="" /><span>RAHOR POKER</span></div>
+          <div className="board">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <div className="slot" key={i}>
+                {view.board[i] && <PlayingCard key={`${view.handNo}-${i}`} card={view.board[i]} size="md" highlight={winnerCards.has(view.board[i])} />}
+              </div>
+            ))}
+          </div>
+          <div className="pot">
+            {view.totalPot > 0 && <><span className="chip-ico" />Pote {fmt(view.totalPot)}</>}
+            {view.pots.length > 1 && <small>{view.pots.map((p, i) => (i === 0 ? `Principal ${fmt(p)}` : `Paralelo ${fmt(p)}`)).join(" · ")}</small>}
+          </div>
+          {view.seats.map((s, i) => (
+            <Seat
+              key={i} i={i} s={s} view={view} pos={seatPos(i, view.maxSeats, mySeat, portrait)} now={now}
+              flash={flash[i]} winner={winners.has(i)} dealKey={dealKey} winnerCards={winnerCards}
+              onSit={() => mySeat === null && openSit(i)}
+            />
+          ))}
+        </div>
+      </div>
+
+      {error && <div className="toast err">{error}</div>}
+      {view.lastResults && !view.toAct && (
+        <div className="results-banner">
+          {view.lastResults.filter((r) => r.won > 0).map((r) => (
+            <span key={r.seat}>🏆 {r.nickname} +{fmt(r.won)}{r.handName ? ` · ${r.handName}` : ""}</span>
+          ))}
+        </div>
+      )}
+
+      <ActionBar view={view} send={send} me={me_} />
+      <BottomPanel view={view} send={send} chat={chat} log={log} meWallet={me.balance} />
+    </div>
+  );
+
+  function openSit(seat: number) {
+    const c = Math.min(view!.maxBuyIn, Math.max(view!.minBuyIn, Math.min(me.balance, view!.bigBlind * 100)));
+    const v = prompt(`Buy-in (entre ${view!.minBuyIn} e ${view!.maxBuyIn}). Carteira: ${me.balance}`, String(c));
+    if (!v) return;
+    const n = parseInt(v, 10);
+    if (Number.isFinite(n)) send({ t: "sit", seat, buyIn: n });
+  }
+}
+
+function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit }: {
+  i: number; s: SeatView | null; view: TableView; pos: { left: string; top: string }; now: number; flash?: string;
+  winner: boolean; dealKey: number; winnerCards: Set<string>; onSit: () => void;
+}) {
+  if (!s) {
+    return (
+      <div className="seat empty" style={pos}>
+        {view.you.seat === null && view.status !== "closed" ? <button className="sit-btn" onClick={onSit}>Sentar</button> : <span className="muted small">Livre</span>}
+      </div>
+    );
+  }
+  const isTurn = view.toAct === i;
+  const mine = view.you.seat === i;
+  let pct = 0;
+  let inBank = false;
+  if (isTurn && view.turnEndsAt && view.bankEndsAt) {
+    const total = view.actionSeconds * 1000;
+    if (now < view.turnEndsAt) pct = Math.max(0, (view.turnEndsAt - now) / total);
+    else {
+      inBank = true;
+      const bank = view.bankEndsAt - view.turnEndsAt;
+      pct = bank > 0 ? Math.max(0, (view.bankEndsAt - now) / bank) : 0;
+    }
+  }
+  const secs = isTurn && view.bankEndsAt ? Math.max(0, Math.ceil(((inBank ? view.bankEndsAt : view.turnEndsAt!) - now) / 1000)) : 0;
+  return (
+    <div className={`seat ${mine ? "mine" : ""} ${isTurn ? "turn" : ""} ${s.folded ? "folded" : ""} ${winner ? "winner" : ""} ${!s.connected ? "offline" : ""}`} style={pos}>
+      <div className="cards" key={dealKey}>
+        {s.hasCards && (s.cards
+          ? s.cards.map((c, k) => <PlayingCard key={c} card={c} size={mine ? "md" : "sm"} delay={k * 120} highlight={winnerCards.has(c)} dim={s.folded} />)
+          : [0, 1].map((k) => <PlayingCard key={k} hidden size="sm" delay={k * 120} />))}
+      </div>
+      <div className="plate">
+        {isTurn && <svg className="timer" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16" style={{ strokeDashoffset: `${100 - pct * 100}`, stroke: inBank ? "#e5533d" : "#D4AF37" }} pathLength={100} /></svg>}
+        <div className="avatar">{s.avatar}</div>
+        <div className="pinfo">
+          <b>{s.nickname}</b>
+          <small>{s.allIn ? "ALL-IN" : fmt(s.stack)}</small>
+        </div>
+        {isTurn && <span className={`secs ${inBank ? "bank" : ""}`}>{secs}</span>}
+        {view.button === i && <span className="dealer-btn">D</span>}
+      </div>
+      {s.sittingOut && <span className="tag">ausente</span>}
+      {!s.connected && <span className="tag">offline</span>}
+      {s.leaving && <span className="tag">saindo</span>}
+      {flash && <span className="flash">{flash}</span>}
+      {s.bet > 0 && <div className="bet"><span className="chip-ico" />{fmt(s.bet)}</div>}
+    </div>
+  );
+}
+
+function ActionBar({ view, send, me }: { view: TableView; send: (m: any) => void; me: SeatView | null }) {
+  const legal = view.you.legal;
+  const [amount, setAmount] = useState(0);
+  useEffect(() => {
+    if (legal) setAmount(legal.minTo);
+  }, [legal?.minTo, legal?.seat, view.handNo, view.street]);
+  const presets = useMemo(() => {
+    if (!legal) return [];
+    const pot = view.totalPot + legal.callAmount;
+    const clamp = (x: number) => Math.max(legal.minTo, Math.min(legal.maxTo, Math.floor(x)));
+    return [
+      { label: "½ pote", to: clamp(legal.currentBet + pot / 2) },
+      { label: "Pote", to: clamp(legal.currentBet + pot) },
+      { label: "All-in", to: legal.maxTo },
+    ];
+  }, [legal, view.totalPot]);
+
+  if (!me) return <div className="action-bar idle"><span className="muted">Toque em “Sentar” num lugar livre para jogar.</span></div>;
+  if (!legal) {
+    return (
+      <div className="action-bar idle">
+        <span className="muted">{me.stack === 0 && !me.inHand ? "Sem fichas na mesa." : view.toAct !== null ? "Aguardando…" : view.status === "paused" ? "Mesa pausada" : "Próxima mão em instantes"}</span>
+      </div>
+    );
+  }
+  const canInc = legal.canBet || legal.canRaise;
+  const act = (type: string, amt?: number) => {
+    unlockAudio();
+    if (type === "raise" && amt === legal.maxTo) send({ t: "action", type: "allin" });
+    else send({ t: "action", type, amount: amt });
+  };
+  return (
+    <div className="action-bar">
+      {canInc && (
+        <div className="raise-row">
+          {presets.map((p) => <button key={p.label} className="btn sm" onClick={() => setAmount(p.to)}>{p.label}</button>)}
+          <input type="range" min={legal.minTo} max={legal.maxTo} step={Math.max(1, view.smallBlind)} value={amount} onChange={(e) => setAmount(parseInt(e.target.value, 10))} />
+          <input className="amt" type="number" inputMode="numeric" value={amount} min={legal.minTo} max={legal.maxTo} onChange={(e) => setAmount(parseInt(e.target.value || "0", 10))} />
+        </div>
+      )}
+      <div className="btn-row">
+        <button className="btn act fold" onClick={() => act("fold")}>Desistir</button>
+        {legal.canCheck
+          ? <button className="btn act" onClick={() => act("check")}>Passar</button>
+          : <button className="btn act" onClick={() => act(legal.callAmount >= me.stack ? "allin" : "call")}>{legal.callAmount >= me.stack ? `All-in ${fmt(me.stack)}` : `Pagar ${fmt(legal.callAmount)}`}</button>}
+        {canInc && (
+          <button className="btn act gold" onClick={() => act(legal.canBet ? "bet" : "raise", Math.max(legal.minTo, Math.min(legal.maxTo, amount)))}>
+            {amount >= legal.maxTo ? `All-in ${fmt(legal.maxTo)}` : `${legal.canBet ? "Apostar" : "Aumentar p/"} ${fmt(amount)}`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BottomPanel({ view, send, chat, log, meWallet }: { view: TableView; send: (m: any) => void; chat: any[]; log: string[]; meWallet: number }) {
+  const [tab, setTab] = useState<"chat" | "log" | "mesa" | null>(null);
+  const [text, setText] = useState("");
+  const endRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [chat, log, tab]);
+  const mine = view.you.seat !== null ? view.seats[view.you.seat] : null;
+  const lastChat = chat[chat.length - 1];
+  return (
+    <div className="bottom-panel">
+      <div className="tabs small">
+        <button className={tab === "chat" ? "on" : ""} onClick={() => setTab(tab === "chat" ? null : "chat")}>💬 Chat</button>
+        <button className={tab === "log" ? "on" : ""} onClick={() => setTab(tab === "log" ? null : "log")}>📜 Jogadas</button>
+        <button className={tab === "mesa" ? "on" : ""} onClick={() => setTab(tab === "mesa" ? null : "mesa")}>⚙️ Lugar</button>
+      </div>
+      {!tab && lastChat && Date.now() - lastChat.ts < 6000 && <div className="chat-peek">{lastChat.avatar} <b>{lastChat.nickname}</b>: {lastChat.text}</div>}
+      {tab === "chat" && (
+        <div className="drawer">
+          <div className="lines">
+            {chat.map((c, i) => <div key={i} className={c.emoji ? "emoji-line" : ""}>{c.avatar} <b>{c.nickname}</b>: {c.text}</div>)}
+            <div ref={endRef} />
+          </div>
+          <div className="emojis">{EMOJIS.map((e) => <button key={e} onClick={() => send({ t: "emoji", emoji: e })}>{e}</button>)}</div>
+          <form className="chat-form" onSubmit={(e) => { e.preventDefault(); if (text.trim()) send({ t: "chat", text }); setText(""); }}>
+            <input value={text} onChange={(e) => setText(e.target.value)} maxLength={200} placeholder="Mensagem" />
+            <button className="btn sm gold">Enviar</button>
+          </form>
+        </div>
+      )}
+      {tab === "log" && (
+        <div className="drawer"><div className="lines">{log.map((l, i) => <div key={i}>{l}</div>)}<div ref={endRef} /></div></div>
+      )}
+      {tab === "mesa" && (
+        <div className="drawer seat-opts">
+          {mine ? (
+            <>
+              <p className="muted small">Na mesa: {fmt(mine.stack)} · Carteira: {fmt(meWallet)}{view.you.pendingTopup ? ` · Recarga na próxima mão: ${fmt(view.you.pendingTopup)}` : ""}</p>
+              <div className="row wrap">
+                <button className="btn sm" onClick={() => {
+                  const v = prompt(`Adicionar fichas da carteira (máx. na mesa ${view.maxBuyIn})`, String(view.minBuyIn));
+                  const n = v ? parseInt(v, 10) : NaN;
+                  if (Number.isFinite(n)) send({ t: "topup", amount: n });
+                }}>+ Fichas da carteira</button>
+                <button className="btn sm" onClick={() => send({ t: "sitout", value: !mine.sittingOut })}>{mine.sittingOut ? "Voltar a jogar" : "Ficar ausente"}</button>
+                <button className="btn sm danger" onClick={() => confirm("Sair da mesa? As fichas voltam para a carteira ao fim da mão.") && send({ t: "leave" })}>Sair da mesa</button>
+              </div>
+            </>
+          ) : <p className="muted small">Você está assistindo. Escolha um lugar livre para sentar.</p>}
+        </div>
+      )}
+    </div>
+  );
+}

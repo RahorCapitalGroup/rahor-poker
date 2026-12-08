@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, fmt, fmtDate } from "../lib/api";
+import { Logo } from "../components/Card";
+import { setPrefs, usePrefs } from "../lib/prefs";
+import { unlockAudio } from "../lib/sound";
+import type { Me } from "../App";
+
+interface TableRow { id: string; name: string; small_blind: number; big_blind: number; max_seats: number; min_buyin: number; max_buyin: number; status: string; seated: number }
+interface LedgerRow { id: number; account: string; delta: number; kind: string; reason: string; created_at: number }
+const KIND_PT: Record<string, string> = { grant: "Master deu", revoke: "Master retirou", buyin: "Para a mesa", cashout: "Da mesa", hand: "Mão" };
+
+export function Lobby({ me, refreshMe, go, onLogout }: { me: Me; refreshMe: () => void; go: (p: string) => void; onLogout: () => void }) {
+  const [tables, setTables] = useState<TableRow[]>([]);
+  const [ranking, setRanking] = useState<any[]>([]);
+  const [tab, setTab] = useState<"mesas" | "ranking" | "extrato">("mesas");
+  const [ledger, setLedger] = useState<LedgerRow[]>([]);
+  const [recharges, setRecharges] = useState<any[]>([]);
+  const [askOpen, setAskOpen] = useState(false);
+  const [amount, setAmount] = useState(1000);
+  const [note, setNote] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const prefs = usePrefs();
+
+  const load = useCallback(() => {
+    refreshMe();
+    api("/api/tables").then((r) => setTables(r.tables)).catch(() => {});
+    api("/api/ranking").then((r) => setRanking(r.ranking)).catch(() => {});
+    api("/api/me/ledger").then((r) => setLedger(r.entries)).catch(() => {});
+    api("/api/me/recharges").then((r) => setRecharges(r.requests)).catch(() => {});
+  }, [refreshMe]);
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 10_000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const askChips = async () => {
+    try {
+      await api("/api/me/recharge", { body: { amount, note } });
+      setMsg("Pedido enviado ao Master Supreme.");
+      setAskOpen(false);
+      load();
+    } catch (e: any) {
+      setMsg(e.message);
+    }
+  };
+
+  return (
+    <div className="screen lobby">
+      <header className="topbar">
+        <div className="who"><Logo size={36} /><div><b>{me.avatar} {me.nickname}</b><small>Rahor Poker</small></div></div>
+        <div className="balance" title="Saldo da carteira"><small>Carteira</small><b>{fmt(me.balance)}</b></div>
+      </header>
+
+      <div className="actions-row">
+        <button className="btn gold" onClick={() => setAskOpen(true)}>Pedir fichas</button>
+        <button className="btn" onClick={() => go("/historico")}>Histórico</button>
+      </div>
+      {msg && <p className="ok" onClick={() => setMsg(null)}>{msg}</p>}
+      {recharges.filter((r) => r.status === "pending").map((r) => (
+        <p key={r.id} className="muted small">⏳ Pedido de {fmt(r.amount)} fichas aguardando o Master</p>
+      ))}
+
+      <div className="tabs">
+        <button className={tab === "mesas" ? "on" : ""} onClick={() => setTab("mesas")}>Mesas</button>
+        <button className={tab === "ranking" ? "on" : ""} onClick={() => setTab("ranking")}>Ranking</button>
+        <button className={tab === "extrato" ? "on" : ""} onClick={() => setTab("extrato")}>Extrato</button>
+      </div>
+
+      {tab === "mesas" && (
+        <div className="list">
+          {tables.length === 0 && <p className="muted">Nenhuma mesa aberta. O Master Supreme cria as salas.</p>}
+          {tables.map((t) => (
+            <button key={t.id} className="table-row" onClick={() => { unlockAudio(); go(`/mesa/${t.id}`); }}>
+              <div>
+                <b>{t.name}</b>
+                <small>Blinds {fmt(t.small_blind)}/{fmt(t.big_blind)} · Buy-in {fmt(t.min_buyin)}–{fmt(t.max_buyin)}</small>
+              </div>
+              <div className="seats-pill">{t.status === "paused" ? "⏸ " : ""}{t.seated}/{t.max_seats}</div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === "ranking" && (
+        <ol className="list ranking">
+          {ranking.map((r, i) => (
+            <li key={r.id} className={r.id === me.id ? "me" : ""}>
+              <span className="pos">{i + 1}</span>
+              <span className="nick">{r.avatar} {r.nickname}</span>
+              <span className="muted small">{r.hands} mãos</span>
+              <b className={r.net >= 0 ? "pos-net" : "neg-net"}>{r.net > 0 ? "+" : ""}{fmt(r.net)}</b>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      {tab === "extrato" && (
+        <div className="list ledger">
+          {ledger.length === 0 && <p className="muted">Sem movimentos ainda.</p>}
+          {ledger.map((l) => (
+            <div key={l.id} className="ledger-row">
+              <div>
+                <b>{KIND_PT[l.kind] ?? l.kind}</b>
+                <small>{l.reason} · {l.account === "wallet" ? "carteira" : "mesa"} · {fmtDate(l.created_at)}</small>
+              </div>
+              <b className={l.delta >= 0 ? "pos-net" : "neg-net"}>{l.delta > 0 ? "+" : ""}{fmt(l.delta)}</b>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <section className="prefs">
+        <label><input type="checkbox" checked={prefs.sound} onChange={(e) => { unlockAudio(); setPrefs({ sound: e.target.checked }); }} /> Sons</label>
+        <label><input type="checkbox" checked={prefs.voice} onChange={(e) => setPrefs({ voice: e.target.checked })} /> Voz do dealer</label>
+        <label><input type="checkbox" checked={prefs.fourColor} onChange={(e) => setPrefs({ fourColor: e.target.checked })} /> Baralho 4 cores</label>
+      </section>
+      <footer className="foot">
+        <button className="link" onClick={onLogout}>Sair</button>
+        <span className="fine">Fichas sem valor monetário · 18+</span>
+      </footer>
+
+      {askOpen && (
+        <div className="modal" onClick={() => setAskOpen(false)}>
+          <div className="panel form" onClick={(e) => e.stopPropagation()}>
+            <h3>Pedir fichas ao Master</h3>
+            <label>Quantidade
+              <input type="number" min={1} value={amount} onChange={(e) => setAmount(parseInt(e.target.value || "0", 10))} inputMode="numeric" />
+            </label>
+            <label>Recado (opcional)
+              <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={140} />
+            </label>
+            <div className="row">
+              <button className="btn" onClick={() => setAskOpen(false)}>Cancelar</button>
+              <button className="btn gold" onClick={askChips} disabled={!(amount > 0)}>Enviar pedido</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

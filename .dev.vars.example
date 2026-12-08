@@ -1,0 +1,3 @@
+# Copie para .dev.vars (só desenvolvimento local; nunca publique)
+SESSION_SECRET=troque-por-uma-string-aleatoria-de-32+-caracteres
+DEV_MODE=1
