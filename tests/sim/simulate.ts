@@ -218,14 +218,16 @@ async function main() {
     b.ws!.send(JSON.stringify({ t: "cashout", amount: stack0 + 999999 }));
     await waitFor(() => b.msgs.some((m) => m.raw.includes("disponíveis na mesa")), 5000, "cashout acima do saldo recusado");
     b.ws!.send(JSON.stringify({ t: "cashout", amount }));
-    let after = before;
-    for (let t = 0; t < 240 && after - before < amount; t++) {
+    // Confere no extrato: a carteira dele recebe exatamente o valor guardado (outros movimentos não atrapalham).
+    let entry: any = null;
+    for (let t = 0; t < 240 && !entry; t++) {
       await new Promise((r) => setTimeout(r, 500));
-      after = (await http("/api/me", { cookie: b.cookie })).data.balance;
+      const led = (await http("/api/me/ledger", { cookie: b.cookie })).data.entries;
+      entry = led.find((e: any) => e.kind === "cashout" && e.account === "wallet" && e.delta === amount && String(e.reason).startsWith("Fichas guardadas"));
     }
     if (b.view.you.seat === null) fail("cashout parcial tirou o jogador da mesa");
-    if (after - before >= amount) ok(`${b.name} guardou ${amount} fichas na carteira (${before} → ${after}) e continua sentado`);
-    else fail(`cashout parcial não chegou na carteira: ${before} → ${after} (esperado +${amount})`);
+    if (entry) ok(`${b.name} guardou ${amount} fichas na carteira (antes ${before}) e continua sentado`);
+    else fail(`cashout parcial não apareceu no extrato (esperado +${amount})`);
   }
 
   // 5. Todos saem

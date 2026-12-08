@@ -25,10 +25,17 @@ interface Config {
   bots?: number;
   /** Treino: completa a mesa com bots (deixando um lugar livre para quem chegar). */
   fillBots?: boolean;
+  /** Mesa valendo: o Master permitiu bots (fichas da Banca dos bots). */
+  allowBots?: boolean;
+  /** Quem criou a mesa (treino de jogador); nulo = Master. */
+  ownerId?: string | null;
 }
 
 const BOT_NAMES = ["Bot Ás", "Bot Rei", "Bot Dama", "Bot Valete", "Bot Coringa", "Bot Blefe", "Bot Sorte", "Bot Mestre"];
 const isBot = (pid: string) => pid.startsWith("bot:");
+/** Conta no extrato que banca os bots nas mesas valendo (abastecida pelo Master). */
+export const BOT_BANK = "bots";
+const ledgerId = (pid: string) => (isBot(pid) ? BOT_BANK : pid);
 
 interface Seat {
   playerId: string;
@@ -45,6 +52,8 @@ interface Seat {
   timeBank: number;
   disconnectedAt: number | null;
 }
+
+interface Att { pid: string; nickname: string; avatar: string; master?: boolean }
 
 interface Stmt { sql: string; params: (string | number | null)[] }
 
@@ -126,7 +135,7 @@ export class PokerTable extends DurableObject<Env> {
           this.s.config = data as unknown as Config;
           this.s.seats = Array.from({ length: this.s.config.maxSeats }, () => null);
           if (this.s.config.practice) for (let i = 0; i < (this.s.config.bots ?? 0); i++) this.addBot();
-          this.fillWithBots();
+          await this.fillWithBots();
           await this.save();
         }
         return ok();
@@ -143,7 +152,8 @@ export class PokerTable extends DurableObject<Env> {
         this.s.seats.forEach((st, i) => {
           if (!st || c?.practice) return;
           const hp = handActive(this.s.hand) ? this.s.hand.players.find((p) => p.seat === i && p.id === st.playerId) : undefined;
-          stacks[st.playerId] = hp ? hp.startStack : st.stack;
+          const k = ledgerId(st.playerId);
+          stacks[k] = (stacks[k] ?? 0) + (hp ? hp.startStack : st.stack);
         });
         return ok({ stacks, pendingWrites: this.s.outbox.length });
       }
@@ -220,6 +230,7 @@ export class PokerTable extends DurableObject<Env> {
       pid,
       nickname: decodeURIComponent(req.headers.get("X-Nickname") ?? ""),
       avatar: decodeURIComponent(req.headers.get("X-Avatar") ?? "♠"),
+      master: req.headers.get("X-Master") === "1",
     });
     const i = this.seatOf(pid);
     if (i !== null) {
@@ -239,7 +250,7 @@ export class PokerTable extends DurableObject<Env> {
   // ---------- WebSocket (hibernação) ----------
 
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    const att = ws.deserializeAttachment() as { pid: string; nickname: string; avatar: string };
+    const att = ws.deserializeAttachment() as Att;
     let msg: ClientMsg;
     try {
       msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw));
@@ -281,7 +292,7 @@ export class PokerTable extends DurableObject<Env> {
     }
   }
 
-  private async handle(att: { pid: string; nickname: string; avatar: string }, msg: ClientMsg, ws: WebSocket) {
+  private async handle(att: Att, msg: ClientMsg, ws: WebSocket) {
     const c = this.s.config;
     if (!c) throw new UserError("Mesa não configurada");
     const pid = att.pid;
@@ -381,17 +392,18 @@ export class PokerTable extends DurableObject<Env> {
         return this.broadcast();
       }
       case "bot": {
-        if (!c.practice) throw new UserError("Bots só nas mesas de treino");
-        this.mySeat(pid);
+        if (!this.canManageBots(att)) {
+          throw new UserError(c.practice ? "Sente na mesa para mexer nos bots" : "Só o Master Supreme ou o dono da mesa põe bots aqui");
+        }
         if (msg.op === "fill") {
           c.fillBots = !!msg.value;
           this.event({ k: "info", text: c.fillBots ? "Completar com bots: ligado." : "Completar com bots: desligado." });
-          if (c.fillBots && !this.busy()) { this.fillWithBots(); this.queueNextHand(1500); }
+          if (c.fillBots && !this.busy()) { await this.fillWithBots(); this.queueNextHand(1500); }
           await this.save();
           return this.broadcast();
         }
         if (msg.op === "add") {
-          if (!this.addBot()) throw new UserError("Mesa cheia");
+          await this.seatBot(true);
           this.queueNextHand(1500);
         } else {
           let i = -1;
@@ -445,7 +457,43 @@ export class PokerTable extends DurableObject<Env> {
   }
 
   /** Senta um bot no último lugar livre (os primeiros ficam para as pessoas). */
-  private addBot(): boolean {
+  /** Treino: qualquer um sentado. Mesa valendo com bots permitidos: Master ou dono. */
+  private canManageBots(att: Att): boolean {
+    const c = this.s.config;
+    if (!c) return false;
+    if (c.practice) return this.seatOf(att.pid) !== null || !!att.master || c.ownerId === att.pid;
+    return !!c.allowBots && (!!att.master || (!!c.ownerId && c.ownerId === att.pid));
+  }
+
+  /** Fichas com que um bot senta numa mesa valendo. */
+  private botBuyIn(): number {
+    const c = this.s.config!;
+    return Math.max(c.minBuyIn, Math.min(c.maxBuyIn, c.bigBlind * 100));
+  }
+
+  /** Senta um bot. Na mesa valendo, as fichas saem da Banca dos bots pelo extrato. */
+  private async seatBot(strict: boolean): Promise<boolean> {
+    const c = this.s.config!;
+    if (!this.s.seats.some((x) => !x)) {
+      if (strict) throw new UserError("Mesa cheia");
+      return false;
+    }
+    if (c.practice) return this.addBot();
+    if (!c.allowBots) return false;
+    const amount = this.botBuyIn();
+    await this.flushOutbox();
+    const ok = await transfer(this.env.DB, {
+      playerId: BOT_BANK, from: "wallet", to: `table:${c.id}`, amount, kind: "buyin", ref: c.id,
+      reason: `Bot sentou na mesa: ${c.name}`, by: "dealer",
+    });
+    if (!ok) {
+      if (strict) throw new UserError(`A Banca dos bots não tem ${amount} fichas. O Master pode abastecer no painel.`);
+      return false;
+    }
+    return this.addBot(amount);
+  }
+
+  private addBot(stack?: number): boolean {
     const c = this.s.config!;
     let free = -1;
     for (let i = this.s.seats.length - 1; i >= 0; i--) if (!this.s.seats[i]) { free = i; break; }
@@ -453,25 +501,26 @@ export class PokerTable extends DurableObject<Env> {
     const used = new Set(this.s.seats.filter(Boolean).map((x) => x!.nickname));
     const name = BOT_NAMES.find((n) => !used.has(n)) ?? `Bot ${free + 1}`;
     this.s.seats[free] = {
-      playerId: `bot:${free}:${randomId(4)}`, nickname: name, avatar: "🤖", stack: c.maxBuyIn, sitOut: false, away: false,
+      playerId: `bot:${free}:${randomId(4)}`, nickname: name, avatar: "🤖", stack: stack ?? c.maxBuyIn, sitOut: false, away: false,
       leaving: false, pendingTopup: 0, timeBank: 0, disconnectedAt: null,
     };
-    this.event({ k: "info", text: `${name} sentou para treinar com você.` });
+    this.event({ k: "info", text: c.practice ? `${name} sentou para treinar com você.` : `${name} sentou com ${stack} fichas da Banca dos bots.` });
     return true;
   }
 
   /** Treino com "completar": mantém a mesa cheia de bots, sempre com um lugar livre para gente. */
-  private fillWithBots() {
+  private async fillWithBots() {
     const c = this.s.config;
-    if (!c?.practice || !c.fillBots || this.s.status === "closed") return;
+    if (!c || !(c.practice || c.allowBots) || !c.fillBots || this.s.status !== "open") return;
     const active = () => this.s.seats.filter((x) => x && !x.leaving).length;
     const target = Math.max(2, c.maxSeats - 1);
-    while (active() < target && this.addBot()) { /* senta mais um */ }
+    while (active() < target && (await this.seatBot(false))) { /* senta mais um */ }
     if (active() > target) {
       // Mesa cheia: um bot levanta para abrir lugar.
       for (let i = this.s.seats.length - 1; i >= 0; i--) {
         const x = this.s.seats[i];
         if (x && isBot(x.playerId) && !x.leaving) {
+          if (!c.practice && x.stack > 0) this.s.outbox.push(cashoutStmts(x.playerId, c, x.stack, `Bot levantou: ${c.name}`));
           this.s.seats[i] = null;
           this.event({ k: "info", text: `${x.nickname} levantou para abrir lugar.` });
           break;
@@ -670,11 +719,13 @@ export class PokerTable extends DurableObject<Env> {
     const handId = `${c.id}-${h.handNo}`;
     const now = Date.now();
     const stmts: Stmt[] = [];
-    for (const p of h.players) {
-      const net = p.stack - p.startStack;
+    // Bots somam numa linha só, na conta da Banca dos bots.
+    const nets = new Map<string, number>();
+    for (const p of h.players) nets.set(ledgerId(p.id), (nets.get(ledgerId(p.id)) ?? 0) + p.stack - p.startStack);
+    for (const [playerId, net] of nets) {
       if (net !== 0) {
         stmts.push(ledgerInsert({
-          txId: `${handId}`, playerId: p.id, account: `table:${c.id}`, delta: net, kind: "hand", ref: handId,
+          txId: `${handId}`, playerId, account: `table:${c.id}`, delta: net, kind: "hand", ref: handId,
           reason: `Mão #${h.handNo} (${c.name})`, by: "dealer", at: now,
         }));
       }
@@ -716,6 +767,11 @@ export class PokerTable extends DurableObject<Env> {
         }
         this.event({ k: "info", text: `${st.nickname} saiu da mesa${st.stack > 0 && !c.practice ? ` com ${st.stack} fichas` : ""}.` });
         this.s.seats[i] = null;
+      } else if (!c.practice && isBot(st.playerId) && st.stack < c.bigBlind * 10) {
+        // Bot quase sem fichas na mesa valendo: devolve o resto à banca e levanta (o "completar" põe outro).
+        if (st.stack > 0) this.s.outbox.push(cashoutStmts(st.playerId, c, st.stack, `Bot levantou: ${c.name}`));
+        this.event({ k: "info", text: `${st.nickname} levantou${st.stack > 0 ? ` e devolveu ${st.stack} fichas à Banca dos bots` : ""}.` });
+        this.s.seats[i] = null;
       } else if (c.practice && isBot(st.playerId) && st.stack < c.bigBlind * 10) {
         st.stack = c.maxBuyIn;
         this.event({ k: "info", text: `${st.nickname} recomprou fichas de treino.` });
@@ -724,7 +780,7 @@ export class PokerTable extends DurableObject<Env> {
         this.event({ k: "info", text: `${st.nickname} recebeu ${c.maxBuyIn} fichas de treino para continuar.` });
       }
     }
-    this.fillWithBots();
+    await this.fillWithBots();
     await this.flushOutbox();
     if (this.s.status === "closed") {
       this.s.nextHandAt = null;
@@ -865,13 +921,13 @@ export class PokerTable extends DurableObject<Env> {
 
   private broadcast() {
     for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as { pid: string } | null;
-      if (att) this.send(ws, { t: "state", view: this.viewFor(att.pid) });
+      const att = ws.deserializeAttachment() as Att | null;
+      if (att) this.send(ws, { t: "state", view: this.viewFor(att.pid, att) });
     }
   }
 
   /** Visão da mesa para um jogador: nunca inclui cartas fechadas de outros. */
-  viewFor(pid: string): TableView {
+  viewFor(pid: string, att?: Att): TableView {
     const c = this.s.config!;
     const h = this.s.hand;
     const revealing = !!h && !!this.s.reveal;
@@ -913,6 +969,8 @@ export class PokerTable extends DurableObject<Env> {
       maxSeats: c.maxSeats, minBuyIn: c.minBuyIn, maxBuyIn: c.maxBuyIn, actionSeconds: c.actionSeconds,
       practice: !!c.practice,
       fillBots: !!c.fillBots,
+      allowBots: !!c.allowBots,
+      canManageBots: att ? this.canManageBots(att) : false,
       seats,
       handNo: this.s.handNo,
       street: revealing ? "showdown" : h?.street ?? null,
@@ -950,7 +1008,7 @@ function ledgerInsert(e: { txId: string; playerId: string; account: string; delt
 function cashoutStmts(playerId: string, c: Config, amount: number, reason = `Saída da mesa: ${c.name}`): Stmt[] {
   const txId = randomId();
   const at = Date.now();
-  const base = { txId, playerId, kind: "cashout", ref: c.id, reason, by: "dealer", at };
+  const base = { txId, playerId: ledgerId(playerId), kind: "cashout", ref: c.id, reason, by: "dealer", at };
   return [
     ledgerInsert({ ...base, account: `table:${c.id}`, delta: -amount }),
     ledgerInsert({ ...base, account: "wallet", delta: amount }),
