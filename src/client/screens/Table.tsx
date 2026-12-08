@@ -38,9 +38,18 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
   const [dealKey, setDealKey] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const viewRef = useRef<TableView | null>(null);
+  const meRef = useRef(me);
+  meRef.current = me;
   const [drama, setDrama] = useState<"allin" | "showdown" | null>(null);
   const [themeOpen, setThemeOpen] = useState(false);
-  const [champ, setChamp] = useState<{ places: TournamentPlace[]; pool: number; house: number } | null>(null);
+  const [splash, setSplash] = useState<{ kind: "start" | "level" | "ticket"; title: string; sub?: string; key: number } | null>(null);
+  const splashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showSplash = (kind: "start" | "level" | "ticket", title: string, sub?: string, ms = 3200) => {
+    setSplash({ kind, title, sub, key: Date.now() });
+    clearTimeout(splashTimer.current);
+    splashTimer.current = setTimeout(() => setSplash(null), ms);
+  };
+  const [champ, setChamp] = useState<{ places: TournamentPlace[]; pool: number; house: number; walletBefore: number } | null>(null);
   const [showWin, setShowWin] = useState<{ results: ResultView[]; showdown: boolean } | null>(null);
   const winTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -99,8 +108,23 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         setTimeout(refreshMe, 1500);
         break;
       }
+      case "tour_start":
+        showSplash("start", "QUE COMECE O TORNEIO!", `${e.players} jogadores · prêmio ${fmt(e.prize)} $PKR · blinds ${fmt(e.smallBlind)}/${fmt(e.bigBlind)}`, 4000);
+        sfx.drama();
+        say("Que comece o torneio! Boa sorte a todos.", true);
+        break;
+      case "level_up":
+        showSplash("level", `NÍVEL ${e.level}`, `Blinds agora ${fmt(e.smallBlind)}/${fmt(e.bigBlind)}`);
+        sfx.turn();
+        say(`Nível ${e.level}. Blinds sobem.`);
+        break;
+      case "ticket":
+        showSplash("ticket", `${e.nickname} comprou o ticket`, `${e.sold} tickets vendidos`, 2200);
+        sfx.chip();
+        setTimeout(refreshMe, 800);
+        break;
       case "tournament_end":
-        setChamp({ places: e.places, pool: e.pool, house: e.house });
+        setChamp({ places: e.places, pool: e.pool, house: e.house, walletBefore: meRef.current.balance });
         sfx.win();
         setTimeout(() => sfx.win(), 700);
         say(`${e.places[0]?.nickname ?? ""} é o campeão do torneio!`, true);
@@ -172,7 +196,7 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
   const winnerCards = new Set((view.lastResults ?? []).filter((r) => r.won > 0).flatMap((r) => r.bestCards ?? []));
 
   return (
-    <div className={`screen table-screen felt-${prefs.feltTheme} ${portrait ? "portrait" : "landscape"} ${portrait && view.maxSeats >= 7 ? "crowded" : ""}`} onClick={unlockAudio}>
+    <div className={`screen table-screen ${view.tournament ? "felt-torneio" : `felt-${prefs.feltTheme}`} ${portrait ? "portrait" : "landscape"} ${portrait && view.maxSeats >= 7 ? "crowded" : ""}`} onClick={unlockAudio}>
       <header className="table-top">
         <button className="btn sm" onClick={() => go("/")}>‹ Lobby</button>
         <div className="table-title">
@@ -202,7 +226,8 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         </div>
       )}
       <div className="felt-wrap">
-        <div className={`felt ${view.street === "showdown" ? "revealing" : ""}`}>
+        <div className={`felt ${view.street === "showdown" ? "revealing" : ""} ${view.tournament ? "tourney" : ""}`}>
+          {view.tournament && <div className="tour-crest">🏆 TORNEIO{view.tournament.status === "running" ? ` · NÍVEL ${view.tournament.level}` : ""}</div>}
           {view.street === "showdown" && <div className={`drama-tag ${drama ?? ""}`}>{drama === "allin" ? "🔥 ALL-IN" : "SHOWDOWN"}</div>}
           <div className="felt-logo"><img src="/icon.svg" alt="" /><span>RAHOR POKER</span></div>
           <div className="board">
@@ -227,6 +252,13 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
         </div>
       </div>
 
+      {splash && (
+        <div className={`tour-splash ${splash.kind}`} key={splash.key} onClick={() => setSplash(null)}>
+          <div className="ts-icon">{splash.kind === "start" ? "🏆" : splash.kind === "level" ? "⏫" : "🎟️"}</div>
+          <div className="ts-title">{splash.title}</div>
+          {splash.sub && <div className="ts-sub">{splash.sub}</div>}
+        </div>
+      )}
       {champ && <ChampionScreen data={champ} meId={view.you.playerId} onClose={() => setChamp(null)} />}
       {showWin && (
         <div className="win-show" onClick={() => setShowWin(null)}>
@@ -288,8 +320,10 @@ export function Table({ tableId, me, go, refreshMe }: { tableId: string; me: Me;
     const t = view!.tournament;
     if (t) {
       if (t.status !== "registering") return;
-      if (confirm(`Inscrição no torneio: ${fmt(t.buyIn)} $PKR da sua carteira (tem ${fmt(me.balance)}).\nVocê recebe ${fmt(t.startingStack)} PKR em fichas do torneio.\nPrêmios: ${t.pcts.map((p, i) => `${i + 1}º ${p}%`).join(", ")} do total.\n\nConfirmar inscrição?`)) {
-        send({ t: "sit", seat, buyIn: 0 });
+      if (t.hasTicket) return send({ t: "sit", seat, buyIn: 0 });
+      if (confirm(`🎟️ Ticket do torneio: ${fmt(t.buyIn)} $PKR da sua carteira (tem ${fmt(me.balance)}).\nVocê recebe ${fmt(t.startingStack)} PKR em fichas do torneio.\nPrêmios: ${t.pcts.map((p, i) => `${i + 1}º ${p}%`).join(", ")} do total.\nDá para devolver até o torneio começar.\n\nComprar o ticket e sentar?`)) {
+        send({ t: "ticket", op: "buy" });
+        setTimeout(() => send({ t: "sit", seat, buyIn: 0 }), 600);
       }
       return;
     }
@@ -313,7 +347,7 @@ function Seat({ i, s, view, pos, now, flash, winner, dealKey, winnerCards, onSit
     return (
       <div className="seat empty" style={pos}>
         {view.you.seat === null && view.status !== "closed" && (!view.tournament || view.tournament.status === "registering")
-          ? <button className="sit-btn" onClick={onSit}>{view.tournament ? "Inscrever" : "Sentar"}</button>
+          ? <button className={`sit-btn ${view.tournament && !view.tournament.hasTicket ? "ticket" : ""}`} onClick={onSit}>{view.tournament ? (view.tournament.hasTicket ? "Sentar 🎟️" : "🎟️ Ticket") : "Sentar"}</button>
           : !view.canManageBots ? <span className="muted small">Livre</span> : null}
         {view.canManageBots && view.status !== "closed" && (
           <button className="sit-btn bot-btn" onClick={() => send({ t: "bot", op: "add", seat: i })}>+ 🤖 Bot</button>
@@ -529,7 +563,16 @@ function TourPanel({ view, send }: { view: TableView; send: (m: any) => void }) 
   return (
     <div className="tour-panel">
       <div className="tour-head"><b>🏆 Torneio · {status}</b><small>{t.entrants} inscritos{t.status === "running" ? ` · ${t.remaining} na disputa` : ""}</small></div>
-      <p className="small">Inscrição <b>{fmt(t.buyIn)} $PKR</b> → <b>{fmt(t.startingStack)} PKR</b> em fichas do torneio. Blinds sobem a cada nível{t.status === "running" ? ` (próximo: ${fmt(t.next.smallBlind)}/${fmt(t.next.bigBlind)})` : ""}.</p>
+      {t.status === "registering" && (
+        <div className="ticket-box">
+          {t.hasTicket
+            ? <><span className="ticket-ok">🎟️ Seu ticket está garantido</span>{view.you.seat === null && <small> · escolha um lugar livre para sentar</small>}
+                <button className="btn sm" onClick={() => confirm(`Devolver o ticket? ${fmt(t.buyIn)} $PKR voltam para a carteira.`) && send({ t: "ticket", op: "refund" })}>Devolver ticket</button></>
+            : <button className="btn gold" onClick={() => confirm(`Comprar o ticket por ${fmt(t.buyIn)} $PKR?`) && send({ t: "ticket", op: "buy" })}>🎟️ Comprar ticket · {fmt(t.buyIn)} $PKR</button>}
+          <small className="muted">{t.tickets} tickets vendidos</small>
+        </div>
+      )}
+      <p className="small">Ticket <b>{fmt(t.buyIn)} $PKR</b> → <b>{fmt(t.startingStack)} PKR</b> em fichas do torneio. Blinds sobem a cada nível{t.status === "running" ? ` (próximo: ${fmt(t.next.smallBlind)}/${fmt(t.next.bigBlind)})` : ""}.</p>
       <div className="tour-prizes">
         <span>Prêmio total <b>{fmt(t.pool)} $PKR</b></span>
         {t.prizes.map((p, i) => <span key={i}>{["🥇", "🥈", "🥉"][i] ?? `${i + 1}º`} <b>{fmt(p)}</b></span>)}
@@ -552,7 +595,26 @@ function TourPanel({ view, send }: { view: TableView; send: (m: any) => void }) 
 }
 
 /** Tela do campeão no fim do torneio. */
-function ChampionScreen({ data, meId, onClose }: { data: { places: TournamentPlace[]; pool: number; house: number }; meId: string; onClose: () => void }) {
+/** Número que sobe contando (prêmio e carteira). */
+function CountUp({ from = 0, to, delay = 0, ms = 1600 }: { from?: number; to: number; delay?: number; ms?: number }) {
+  const [v, setV] = useState(from);
+  useEffect(() => {
+    let raf = 0;
+    const t0 = performance.now() + delay;
+    const tick = (t: number) => {
+      const k = Math.min(1, Math.max(0, (t - t0) / ms));
+      const ease = 1 - Math.pow(1 - k, 3);
+      setV(Math.round(from + (to - from) * ease));
+      if (k < 1) raf = requestAnimationFrame(tick);
+      else if (to > from) sfx.chip();
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [from, to, delay, ms]);
+  return <>{fmt(v)}</>;
+}
+
+function ChampionScreen({ data, meId, onClose }: { data: { places: TournamentPlace[]; pool: number; house: number; walletBefore: number }; meId: string; onClose: () => void }) {
   const top = data.places.filter((p) => p.prize > 0 || p.place <= 3).slice(0, 3);
   const champ = data.places.find((p) => p.place === 1);
   const mine = data.places.find((p) => p.playerId === meId);
@@ -562,16 +624,16 @@ function ChampionScreen({ data, meId, onClose }: { data: { places: TournamentPla
         <div className="champ-confetti" aria-hidden>{"✦✧✦✧✦✧✦✧✦✧✦✧".split("").map((c, i) => <span key={i} style={{ left: `${(i * 8.3) % 100}%`, animationDelay: `${(i % 6) * 0.25}s` }}>{c}</span>)}</div>
         <div className="champ-trophy">🏆</div>
         <h2>{champ?.nickname ?? "?"}</h2>
-        <p className="champ-sub">Campeão do torneio · leva <b>{fmt(champ?.prize ?? 0)} $PKR</b></p>
+        <p className="champ-sub">Campeão do torneio · leva <b><CountUp to={champ?.prize ?? 0} delay={600} /> $PKR</b></p>
         <div className="podium">
           {[2, 1, 3].map((pl) => {
             const p = top.find((x) => x.place === pl);
             if (!p) return <div key={pl} className="pod empty" />;
             return (
-              <div key={pl} className={`pod p${pl}`}>
+              <div key={pl} className={`pod p${pl}`} style={{ animationDelay: `${pl === 1 ? 900 : pl === 2 ? 500 : 200}ms` }}>
                 <span className="pod-medal">{["", "🥇", "🥈", "🥉"][pl]}</span>
                 <b>{p.nickname}</b>
-                <small>+{fmt(p.prize)} $PKR</small>
+                <small>+<CountUp to={p.prize} delay={pl === 1 ? 1200 : pl === 2 ? 800 : 500} /> $PKR</small>
                 <div className="pod-step">{pl}º</div>
               </div>
             );
@@ -579,6 +641,13 @@ function ChampionScreen({ data, meId, onClose }: { data: { places: TournamentPla
         </div>
         <p className="small muted">Prêmio total {fmt(data.pool)} $PKR · Banca Rahor Poker {fmt(data.house)} · já creditado nas carteiras</p>
         {mine && <p className="champ-me">Você terminou em <b>{mine.place}º</b>{mine.prize ? <> e ganhou <b>{fmt(mine.prize)} $PKR</b></> : null}.</p>}
+        {mine && mine.prize > 0 && (
+          <div className="wallet-rise">
+            <small>Sua carteira</small>
+            <b><CountUp from={data.walletBefore} to={data.walletBefore + mine.prize} delay={2000} ms={2200} /> $PKR</b>
+            <span className="rise-arrow">▲ +{fmt(mine.prize)}</span>
+          </div>
+        )}
         <button className="btn gold" onClick={onClose}>Fechar</button>
       </div>
     </div>
@@ -700,53 +769,62 @@ function BottomPanel({ view, send, chat, log, meWallet, go }: {
       )}
       {tab === "mesa" && (
         <div className="drawer seat-opts">
-          {view.tournament && <TourPanel view={view} send={send} />}
-          {mine && view.practice ? (
-            <>
-              <p className="muted small">Mesa de treino: {fmt(mine.stack)} fichas de brincadeira. Nada aqui mexe na sua carteira.</p>
-              <div className="row wrap">
-                <button className={`btn sm ${view.fillBots ? "gold" : ""}`} onClick={() => send({ t: "bot", op: "fill", value: !view.fillBots })}>{view.fillBots ? "✓ Completar com bots" : "Completar com bots"}</button>
-                <button className="btn sm" onClick={() => send({ t: "bot", op: "add" })}>+ Bot</button>
-                <button className="btn sm" onClick={() => send({ t: "bot", op: "remove" })}>− Bot</button>
-                <button className="btn sm" disabled={mine.stack + view.you.pendingTopup >= view.maxBuyIn} onClick={() => send({ t: "topup", amount: view.maxBuyIn - mine.stack - view.you.pendingTopup })}>Recarregar fichas</button>
-                <button className="btn sm" onClick={() => send({ t: "sitout", value: !mine.sittingOut })}>{mine.sittingOut ? "Voltar a jogar" : "Ficar ausente"}</button>
-                <button className="btn sm danger" onClick={() => send({ t: "leave" })}>Sair da mesa</button>
-              </div>
-            </>
-          ) : mine ? (
-            <>
-              {view.allowBots && view.canManageBots && <BotControls view={view} send={send} />}
-              {view.tournament
-                ? <p className="muted small">Suas fichas no torneio: <b>{fmt(mine.stack)} PKR</b> · Carteira: <b>{fmt(meWallet)} $PKR</b></p>
-                : <p className="muted small">Na mesa agora: <b>{fmt(mine.stack)}</b> · Carteira: <b>{fmt(meWallet)}</b> · Total: <b>{fmt(meWallet + mine.stack)}</b>{view.you.pendingTopup ? ` · Recarga na próxima mão: ${fmt(view.you.pendingTopup)}` : ""}{view.you.pendingCashout ? ` · Para a carteira ao fim da mão: ${fmt(view.you.pendingCashout)}` : ""}</p>}
-              <div className="row wrap">
-                {!view.tournament && <><button className="btn sm" onClick={() => {
-                  const v = prompt(`Adicionar fichas da carteira (máx. na mesa ${view.maxBuyIn})`, String(view.minBuyIn));
-                  const n = v ? parseInt(v, 10) : NaN;
-                  if (Number.isFinite(n)) send({ t: "topup", amount: n });
-                }}>+ Fichas da carteira</button>
-                <button className="btn sm" disabled={mine.stack - view.you.pendingCashout <= 0} onClick={() => {
-                  const disp = mine.stack - view.you.pendingCashout;
-                  const v = prompt(`Guardar fichas na carteira (você tem ${disp} na mesa). Você continua sentado com o resto.`, String(disp));
-                  const n = v ? parseInt(v, 10) : NaN;
-                  if (Number.isFinite(n) && n > 0 && confirm(`Guardar ${n} fichas na carteira?${view.street && mine.inHand ? " Acontece ao fim desta mão." : ""}`)) send({ t: "cashout", amount: n });
-                }}>− Guardar na carteira</button></>}
-                <button className="btn sm" onClick={() => send({ t: "sitout", value: !mine.sittingOut })}>{mine.sittingOut ? "Voltar a jogar" : "Ficar ausente"}</button>
-                {view.tournament
+          {/* Ações principais sempre no topo e visíveis */}
+          {mine && (
+            <div className="seat-main">
+              <button className={`btn ${mine.sittingOut ? "gold" : ""}`} onClick={() => send({ t: "sitout", value: !mine.sittingOut })}>{mine.sittingOut ? "▶ Voltar a jogar" : "⏸ Ficar ausente"}</button>
+              {view.practice
+                ? <button className="btn danger" onClick={() => send({ t: "leave" })}>Sair da mesa</button>
+                : view.tournament
                   ? view.tournament.status === "registering"
-                    ? <button className="btn sm danger" onClick={() => confirm("Cancelar a inscrição? A inscrição volta para a carteira.") && send({ t: "leave" })}>Cancelar inscrição</button>
+                    ? <button className="btn" onClick={() => send({ t: "leave" })}>Levantar</button>
                     : view.tournament.status === "running"
-                      ? <button className="btn sm danger" onClick={() => confirm("Sair do torneio? Você continua inscrito, ausente, passando ou desistindo sozinho até ser eliminado.") && send({ t: "leave" })}>Ficar ausente no torneio</button>
-                      : <button className="btn sm" onClick={() => send({ t: "leave" })}>Levantar</button>
-                  : <button className="btn sm danger" onClick={() => confirm("Sair da mesa? As fichas voltam para a carteira ao fim da mão.") && send({ t: "leave" })}>Sair da mesa</button>}
-              </div>
-            </>
-          ) : (
-            <>
-              {view.allowBots && view.canManageBots && <BotControls view={view} send={send} />}
-              <p className="muted small">Você está assistindo. Escolha um lugar livre para sentar.</p>
-            </>
+                      ? <button className="btn danger" onClick={() => confirm("Sair do torneio? Você continua inscrito, ausente, passando ou desistindo sozinho até ser eliminado.") && send({ t: "leave" })}>Sair do torneio</button>
+                      : <button className="btn" onClick={() => send({ t: "leave" })}>Levantar</button>
+                  : <button className="btn danger" onClick={() => confirm("Sair da mesa? As fichas voltam para a carteira ao fim da mão.") && send({ t: "leave" })}>Sair da mesa</button>}
+            </div>
           )}
+          <div className="seat-more">
+            {view.tournament && <TourPanel view={view} send={send} />}
+            {mine && view.practice ? (
+              <>
+                <p className="muted small">Mesa de treino: {fmt(mine.stack)} fichas de brincadeira. Nada aqui mexe na sua carteira.</p>
+                <div className="row wrap">
+                  <button className={`btn sm ${view.fillBots ? "gold" : ""}`} onClick={() => send({ t: "bot", op: "fill", value: !view.fillBots })}>{view.fillBots ? "✓ Completar com bots" : "Completar com bots"}</button>
+                  <button className="btn sm" onClick={() => send({ t: "bot", op: "add" })}>+ Bot</button>
+                  <button className="btn sm" onClick={() => send({ t: "bot", op: "remove" })}>− Bot</button>
+                  <button className="btn sm" disabled={mine.stack + view.you.pendingTopup >= view.maxBuyIn} onClick={() => send({ t: "topup", amount: view.maxBuyIn - mine.stack - view.you.pendingTopup })}>Recarregar fichas</button>
+                </div>
+              </>
+            ) : mine ? (
+              <>
+                {view.tournament
+                  ? <p className="muted small">Suas fichas no torneio: <b>{fmt(mine.stack)} PKR</b> · Carteira: <b>{fmt(meWallet)} $PKR</b></p>
+                  : <p className="muted small">Na mesa agora: <b>{fmt(mine.stack)}</b> · Carteira: <b>{fmt(meWallet)}</b> · Total: <b>{fmt(meWallet + mine.stack)}</b>{view.you.pendingTopup ? ` · Recarga na próxima mão: ${fmt(view.you.pendingTopup)}` : ""}{view.you.pendingCashout ? ` · Para a carteira ao fim da mão: ${fmt(view.you.pendingCashout)}` : ""}</p>}
+                {!view.tournament && (
+                  <div className="row wrap">
+                    <button className="btn sm" onClick={() => {
+                      const v = prompt(`Adicionar fichas da carteira (máx. na mesa ${view.maxBuyIn})`, String(view.minBuyIn));
+                      const n = v ? parseInt(v, 10) : NaN;
+                      if (Number.isFinite(n)) send({ t: "topup", amount: n });
+                    }}>+ Fichas da carteira</button>
+                    <button className="btn sm" disabled={mine.stack - view.you.pendingCashout <= 0} onClick={() => {
+                      const disp = mine.stack - view.you.pendingCashout;
+                      const v = prompt(`Guardar fichas na carteira (você tem ${disp} na mesa). Você continua sentado com o resto.`, String(disp));
+                      const n = v ? parseInt(v, 10) : NaN;
+                      if (Number.isFinite(n) && n > 0 && confirm(`Guardar ${n} fichas na carteira?${view.street && mine.inHand ? " Acontece ao fim desta mão." : ""}`)) send({ t: "cashout", amount: n });
+                    }}>− Guardar na carteira</button>
+                  </div>
+                )}
+                {view.allowBots && view.canManageBots && <BotControls view={view} send={send} />}
+              </>
+            ) : (
+              <>
+                <p className="muted small">Você está assistindo. Escolha um lugar livre para sentar.</p>
+                {view.allowBots && view.canManageBots && <BotControls view={view} send={send} />}
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

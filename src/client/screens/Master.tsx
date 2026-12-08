@@ -227,6 +227,18 @@ function Tables() {
         try { await api("/api/master/tables", { body: payload }); setErr(null); load(); } catch (x: any) { setErr(x.message); }
       }}>
         <h3>Criar sala</h3>
+        <div className="seg">
+          {([["normal", "🃏 Normal"], ["torneio", "🏆 Torneio"], ["treino", "🤖 Treino"]] as const).map(([k, label]) => {
+            const cur = tour.on ? "torneio" : f.practice ? "treino" : "normal";
+            return (
+              <button type="button" key={k} className={cur === k ? "on" : ""} onClick={() => {
+                setTour({ ...tour, on: k === "torneio" });
+                setF({ ...f, practice: k === "treino", allowBots: k === "normal" ? f.allowBots : false,
+                  name: k === "torneio" && ["Mesa Principal", "Treino com Bots"].includes(f.name) ? "Torneio dos Amigos" : k === "treino" && ["Mesa Principal", "Torneio dos Amigos"].includes(f.name) ? "Treino com Bots" : k === "normal" && ["Torneio dos Amigos", "Treino com Bots"].includes(f.name) ? "Mesa Principal" : f.name });
+              }}>{label}</button>
+            );
+          })}
+        </div>
         <label>Nome<input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
         <div className="row">
           <label>Small blind<input type="number" value={f.smallBlind} onChange={num("smallBlind")} /></label>
@@ -241,11 +253,10 @@ function Tables() {
           <label>Tempo (s)<input type="number" value={f.actionSeconds} onChange={num("actionSeconds")} /></label>
           <label>Banco de tempo (s)<input type="number" value={f.timeBankSeconds} onChange={num("timeBankSeconds")} /></label>
         </div>
-        <label className="check"><input type="checkbox" checked={tour.on} onChange={(e) => { setTour({ ...tour, on: e.target.checked }); if (e.target.checked) setF({ ...f, practice: false, allowBots: false, name: f.name === "Mesa Principal" ? "Torneio dos Amigos" : f.name }); }} /> 🏆 Mesa de torneio</label>
         {tour.on && (
           <div className="tour-form">
             <div className="row">
-              <label>Inscrição ($PKR da carteira)<input type="number" min={1} value={tour.buyIn} onChange={(e) => setTour({ ...tour, buyIn: parseInt(e.target.value || "0", 10) })} /></label>
+              <label>Ticket ($PKR da carteira)<input type="number" min={1} value={tour.buyIn} onChange={(e) => setTour({ ...tour, buyIn: parseInt(e.target.value || "0", 10) })} /></label>
               <label>Fichas iniciais (PKR)<input type="number" min={1} value={tour.startingStack} onChange={(e) => setTour({ ...tour, startingStack: parseInt(e.target.value || "0", 10) })} /></label>
             </div>
             <div className="row">
@@ -253,7 +264,7 @@ function Tables() {
               <label>Premiação % (1º,2º,3º…)<input value={tour.pcts} onChange={(e) => setTour({ ...tour, pcts: e.target.value })} /></label>
             </div>
             <p className="muted small">
-              Blinds começam em {f.smallBlind}/{f.bigBlind} e sobem a cada {tour.levelMinutes} min. Começa quando a mesa enche ou quando você clicar em "Iniciar torneio".
+              Blinds começam em {f.smallBlind}/{f.bigBlind} e sobem a cada {tour.levelMinutes} min. Para sentar, cada jogador compra o ticket. Começa quando a mesa enche ou quando você clicar em "Iniciar torneio".
             </p>
             <p className="small tour-example">
               Exemplo com a mesa cheia ({f.maxSeats} jogadores): prêmio total <b>{fmt(exemplo.pool)}</b> $PKR ·{" "}
@@ -262,7 +273,6 @@ function Tables() {
             </p>
           </div>
         )}
-        {!tour.on && <label className="check"><input type="checkbox" checked={f.practice} onChange={(e) => setF({ ...f, practice: e.target.checked, name: e.target.checked && f.name === "Mesa Principal" ? "Treino com Bots" : f.name })} /> Mesa de treino com bots (fichas de brincadeira, não mexe na carteira)</label>}
         {!f.practice && !tour.on && (
           <label className="check"><input type="checkbox" checked={f.allowBots} onChange={(e) => setF({ ...f, allowBots: e.target.checked })} /> Permitir bots nesta sala valendo (fichas da Banca dos bots; você ou o dono põe e tira na mesa)</label>
         )}

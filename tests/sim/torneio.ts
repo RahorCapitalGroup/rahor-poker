@@ -51,10 +51,24 @@ async function main() {
     });
   }
   await wait(500);
+  ps[0].ws!.send(JSON.stringify({ t: "sit", seat: 0, buyIn: 0 }));
+  await wait(500);
+  if (ps[0].errors.length && !ps[0].view.seats[0]) ok("Sem ticket não senta: " + ps[0].errors[0]); else fail("sentou sem ticket");
+  ps[0].errors = [];
+  ps.forEach((p) => p.ws!.send(JSON.stringify({ t: "ticket", op: "buy" })));
+  await wait(800);
+  const w0 = (await http("/api/me", undefined, ps[0].cookie)).data.balance;
+  if (w0 === 90 && ps[0].view.tournament.hasTicket) ok("Ticket de 10 $PKR comprado com a carteira"); else fail(`carteira após ticket: ${w0}`);
+  ps[0].ws!.send(JSON.stringify({ t: "ticket", op: "refund" }));
+  await wait(600);
+  const wr = (await http("/api/me", undefined, ps[0].cookie)).data.balance;
+  if (wr === 100 && !ps[0].view.tournament.hasTicket) ok("Ticket devolvido antes de começar"); else fail(`carteira após devolução: ${wr}`);
+  ps[0].ws!.send(JSON.stringify({ t: "ticket", op: "buy" }));
+  await wait(600);
   ps.forEach((p, i) => p.ws!.send(JSON.stringify({ t: "sit", seat: i, buyIn: 0 })));
   await wait(1500);
   const w1 = (await http("/api/me", undefined, ps[0].cookie)).data.balance;
-  if (w1 === 90) ok("Inscrição de 10 saiu da carteira"); else fail(`carteira após inscrição: ${w1}`);
+  if (w1 === 90) ok("Inscrição de 10 saiu da carteira"); else fail(`carteira após inscrição: ${w1} ${ps[0].errors.join("; ")}`);
   const tv = ps[0].view.tournament;
   if (tv.entrants === N && ps[0].view.seats[0].stack === 1000) ok(`4 inscritos com 1000 fichas de torneio; prêmios ${tv.prizes.join("/")} e banca ${tv.house}`);
   else fail("inscrição: " + JSON.stringify(tv));

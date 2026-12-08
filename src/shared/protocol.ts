@@ -49,6 +49,9 @@ export interface TournamentView {
   entrants: number;
   remaining: number;
   pool: number;
+  /** Tickets vendidos e se quem vê já tem o seu. */
+  tickets: number;
+  hasTicket: boolean;
   prizes: number[];
   house: number;
   places: TournamentPlace[];
@@ -107,6 +110,9 @@ export type TableEvent =
   | { k: "results"; results: ResultView[]; showdown: boolean }
   | { k: "reveal"; allIn: boolean; seats: number[] }
   | { k: "tournament_end"; places: TournamentPlace[]; pool: number; house: number }
+  | { k: "tour_start"; players: number; prize: number; smallBlind: number; bigBlind: number }
+  | { k: "level_up"; level: number; smallBlind: number; bigBlind: number }
+  | { k: "ticket"; nickname: string; sold: number }
   | { k: "info"; text: string };
 
 /** Mensagem de chat. `voice` é um áudio curto em data URL (some do histórico depois de um tempo). */
@@ -141,6 +147,7 @@ export type ClientMsg =
   | { t: "voice"; data: string; ms: number }
   | { t: "leave" }
   | { t: "tour_start" }
+  | { t: "ticket"; op: "buy" | "refund" }
   | { t: "sitout"; value: boolean }
   | { t: "bot"; op: "add" | "remove" | "fill"; value?: boolean; seat?: number }
   | { t: "action"; type: ActionType; amount?: number }

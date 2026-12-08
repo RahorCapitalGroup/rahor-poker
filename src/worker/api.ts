@@ -553,6 +553,14 @@ async function createTable(env: Env, t: {
   return id;
 }
 
+// Ticket de torneio (comprado do lobby ou da mesa): o valor sai da carteira e fica na mesa até a premiação.
+route("POST", "/api/tables/:id/ticket", async (req, env, [id]) => {
+  const p = await requirePlayer(req, env);
+  const b = await body(req);
+  await tableCall(env, id, "ticket", { playerId: p.id, nickname: p.nickname, avatar: p.avatar, op: b.op === "refund" ? "refund" : "buy" });
+  return json({ ok: true });
+});
+
 // Qualquer jogador pode abrir a própria mesa de treino: fichas de brincadeira, nada sai da carteira.
 route("POST", "/api/tables/practice", async (req, env) => {
   const p = await requirePlayer(req, env);
